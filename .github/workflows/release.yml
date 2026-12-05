@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            target: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v17
+      - name: Build release binaries
+        run: nix develop --command cargo build --locked --release --workspace
+      - name: Package binaries
+        env:
+          TARGET: ${{ matrix.target }}
+        run: tar -czf "meshtastic-connect-${TARGET}.tar.gz" -C target/release meshtastic-monitor meshtastic-softnode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshtastic-connect-${{ matrix.target }}
+          path: meshtastic-connect-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_id }}
+          name: Build ${{ github.sha }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: release-assets/*.tar.gz
