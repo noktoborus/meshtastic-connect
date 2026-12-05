@@ -50,7 +50,10 @@ socket file remains, remove the file before starting Softnode again.
 
 Open **Settings** and find **Connection**. Enter the server address and port in
 **Softnode TCP address**, then click **Connect to TCP socket**. On Linux
-you can also connect through the Unix socket.
+you can also connect through the Unix socket. The client remembers the TCP
+address. A new subscription starts with the last two hours of the journal.
+Reconnecting to the same server in the same client run resumes after the
+last received record.
 
 TCP is off when `tcp_listen` is absent. For remote use, bind to a reachable
 address and enter that address in the client. Anyone who can reach the TCP

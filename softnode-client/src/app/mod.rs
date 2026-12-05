@@ -46,6 +46,9 @@ use crate::app::telemetry_formatter::TelemetryFormatter;
 #[derive(serde::Deserialize, serde::Serialize)]
 /// Client settings stored between runs.
 pub struct PersistentData {
+    /// The last TCP address entered in Connection settings.
+    #[serde(default = "default_tcp_address")]
+    pub tcp_address: String,
     /// The node and packet filters.
     pub node_filter: NodeFilter,
     /// The display units for measurements.
@@ -100,16 +103,20 @@ pub struct SoftNodeApp {
     persistent: PersistentData,
     link: Option<transport::Link>,
     status: String,
-    tcp_address: String,
     #[cfg(unix)]
     socket: String,
     #[cfg(unix)]
     send_text: meshtastic_connect::softnode::SendText,
 }
 
+fn default_tcp_address() -> String {
+    "127.0.0.1:8080".into()
+}
+
 impl Default for PersistentData {
     fn default() -> Self {
         Self {
+            tcp_address: default_tcp_address(),
             node_filter: NodeFilter::default(),
             telemetry_formatter: TelemetryFormatter::default(),
             active_panel: Panel::Journal,
@@ -177,7 +184,6 @@ impl SoftNodeApp {
             map_context: MapContext::new(cc.egui_ctx.clone()),
             link: None,
             status: String::new(),
-            tcp_address: "127.0.0.1:8080".into(),
             #[cfg(unix)]
             socket: "/run/softnode/softnode.sock".into(),
             #[cfg(unix)]
@@ -379,10 +385,10 @@ impl SoftNodeApp {
             }
         }
         ui.label("Softnode TCP address");
-        ui.text_edit_singleline(&mut self.tcp_address)
+        ui.text_edit_singleline(&mut self.persistent.tcp_address)
             .accessible_name("Softnode TCP address");
         if ui.button("Connect to TCP socket").clicked() {
-            let address = self.tcp_address.trim().to_owned();
+            let address = self.persistent.tcp_address.trim().to_owned();
             self.prepare_journal(format!("tcp:{address}"));
             self.status = "Connecting".into();
             self.link = Some(transport::connect_tcp(

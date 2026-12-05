@@ -9,7 +9,7 @@ message Request {
   }
 }
 
-// Resume after the last sequence received. Zero starts at the beginning.
+// Resume after the last sequence received. Zero starts two hours ago.
 message Subscribe {
   uint64 after_sequence = 1;
 }

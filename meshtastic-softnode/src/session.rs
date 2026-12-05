@@ -47,7 +47,11 @@ pub(crate) async fn serve<B: AsRef<[u8]>>(
                 let request = Request::decode(bytes.as_ref()).map_err(io::Error::other)?;
                 match request.operation {
                     Some(request::Operation::Subscribe(sub)) if read && cursor.is_none() => {
-                        cursor = Some(sub.after_sequence);
+                        cursor = Some(if sub.after_sequence == 0 {
+                            journal.recent_cursor().await.map_err(io::Error::other)?
+                        } else {
+                            sub.after_sequence
+                        });
                         scan = true;
                         continue;
                     }
