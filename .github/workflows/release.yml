@@ -27,11 +27,15 @@ jobs:
       - name: Package binaries
         env:
           TARGET: ${{ matrix.target }}
-        run: tar -czf "meshtastic-connect-${TARGET}.tar.gz" -C target/release meshtastic-monitor meshtastic-softnode softnode-client
+        run: |
+          tar -czf "meshtastic-softnode-${TARGET}.tar.gz" -C target/release meshtastic-softnode
+          tar -czf "softnode-client-${TARGET}.tar.gz" -C target/release softnode-client
       - uses: actions/upload-artifact@v4
         with:
-          name: meshtastic-connect-${{ matrix.target }}
-          path: meshtastic-connect-${{ matrix.target }}.tar.gz
+          name: softnode-${{ matrix.target }}
+          path: |
+            meshtastic-softnode-${{ matrix.target }}.tar.gz
+            softnode-client-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   windows:
@@ -42,11 +46,11 @@ jobs:
       - run: rustup update stable
       - run: cargo +stable clean
       - run: cargo +stable build --locked --release -p softnode-client
-      - run: Compress-Archive -Path target/release/softnode-client.exe -DestinationPath meshtastic-connect-x86_64-windows.zip
+      - run: Compress-Archive -Path target/release/softnode-client.exe -DestinationPath softnode-client-x86_64-windows.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: meshtastic-connect-x86_64-windows
-          path: meshtastic-connect-x86_64-windows.zip
+          name: softnode-client-x86_64-windows
+          path: softnode-client-x86_64-windows.zip
           if-no-files-found: error
 
   publish:

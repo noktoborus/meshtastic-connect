@@ -3235,24 +3235,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "meshtastic-monitor"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "chrono",
- "clap",
- "futures",
- "meshtastic-connect",
- "prost",
- "rumqttc",
- "serde",
- "serde_yaml_ng",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "meshtastic-softnode"
 version = "0.1.0"
 dependencies = [

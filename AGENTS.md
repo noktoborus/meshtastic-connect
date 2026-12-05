@@ -13,7 +13,7 @@ READ   RULE is binding. WHY is context, not negotiable. EX is literal.
 
 ## Project
 
-RULE product = a Meshtastic protocol library, monitor, and Softnode
+RULE product = a Meshtastic protocol library and Softnode
 RULE lang = Rust
 
 ## Files

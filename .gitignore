@@ -1,5 +1,4 @@
 /target
-/monitor.yaml
 /softnode.yaml
 /keys.yaml
 /journal-*.sqlite

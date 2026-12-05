@@ -4,7 +4,7 @@ name = "meshtastic-connect"
 version = "0.1.0"
 
 [workspace]
-members = ["meshtastic-monitor", "meshtastic-softnode", "softnode-client"]
+members = ["meshtastic-softnode", "softnode-client"]
 
 [workspace.dependencies]
 aes = "0.9.4"
