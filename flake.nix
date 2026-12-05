@@ -9,7 +9,7 @@
       in {
         default = pkgs.mkShell {
           packages = with pkgs; [
-            bash git ripgrep cargo rustc clippy rustfmt trunk wasm-bindgen-cli
+            bash git ripgrep cargo rustc clippy rustfmt
             pkg-config protobuf cmake perl lld sccache
             udev wayland libxkbcommon libGL vulkan-loader libx11 libxcursor libxi libxrandr
           ];

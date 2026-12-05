@@ -5,6 +5,12 @@ use super::*;
 impl SoftNodeApp {
     pub(super) fn update_central_panel(&mut self, root_ui: &mut egui::Ui) {
         let ctx = root_ui.ctx().clone();
+        if matches!(self.persistent.active_panel, Panel::Settings(_)) {
+            egui::Panel::top("Connection settings").show(root_ui, |ui| {
+                ui.heading("Connection");
+                self.connection_ui(ui);
+            });
+        }
         match &mut self.persistent.active_panel {
             Panel::Journal => {
                 egui::CentralPanel::default().show(root_ui, |ui| {

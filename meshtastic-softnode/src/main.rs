@@ -6,10 +6,10 @@ mod error;
 mod ipc;
 mod publish;
 mod router;
-mod rtc;
 mod schedule;
 mod session;
 mod sqlite;
+mod tcp;
 
 use clap::Parser;
 use meshtastic_connect::{
@@ -242,13 +242,12 @@ async fn main() {
         });
     }
 
-    if let Some(rtc_config) = soft_node.rtc.clone() {
+    if let Some(listen) = soft_node.tcp_listen {
         let journal = sqlite.clone();
-        let path = args.main_file;
         let sender = client_sender;
         tokio::spawn(async move {
-            if let Err(error) = rtc::run(rtc_config, path, journal, sender).await {
-                eprintln!("WebRTC server: {error}");
+            if let Err(error) = tcp::run(listen, journal, sender).await {
+                eprintln!("TCP server: {error}");
             }
         });
     }

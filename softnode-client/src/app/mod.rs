@@ -81,7 +81,7 @@ pub struct ChannelStats {
     participants: HashSet<NodeId>,
 }
 
-/// The Softnode desktop and web client.
+/// The Softnode desktop client.
 pub struct SoftNodeApp {
     journal: Vec<JournalData>,
     nodes: HashMap<NodeId, NodeInfo>,
@@ -100,11 +100,7 @@ pub struct SoftNodeApp {
     persistent: PersistentData,
     link: Option<transport::Link>,
     status: String,
-    rtc_seed: String,
-    rtc_server: String,
-    rtc_offer: String,
-    rtc_answer: String,
-    rtc_pending: Option<futures::channel::oneshot::Sender<String>>,
+    tcp_address: String,
     #[cfg(unix)]
     socket: String,
     #[cfg(unix)]
@@ -181,11 +177,7 @@ impl SoftNodeApp {
             map_context: MapContext::new(cc.egui_ctx.clone()),
             link: None,
             status: String::new(),
-            rtc_seed: String::new(),
-            rtc_server: String::new(),
-            rtc_offer: String::new(),
-            rtc_answer: String::new(),
-            rtc_pending: None,
+            tcp_address: "127.0.0.1:8080".into(),
             #[cfg(unix)]
             socket: "/run/softnode/softnode.sock".into(),
             #[cfg(unix)]
@@ -245,7 +237,6 @@ impl SoftNodeApp {
         if let Some(link) = &mut self.link {
             for _ in 0..128 {
                 match link.events.try_recv() {
-                    Ok(transport::Event::Offer(offer)) => self.rtc_offer = offer,
                     Ok(event) => transport::unpack(event, &mut data, &mut self.status),
                     Err(_) => break,
                 }
@@ -357,9 +348,6 @@ impl SoftNodeApp {
                 .accessible_name("Unix socket");
             if ui.button("Connect to Unix socket").clicked() {
                 self.prepare_journal(format!("unix:{}", self.socket));
-                self.rtc_pending = None;
-                self.rtc_offer.clear();
-                self.rtc_answer.clear();
                 self.status = "Connecting".into();
                 self.link = Some(transport::connect_ipc(
                     self.socket.clone(),
@@ -390,58 +378,21 @@ impl SoftNodeApp {
                 }
             }
         }
-        ui.collapsing("WebRTC", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.rtc_seed).password(true))
-                .accessible_name("Client signing seed");
-            ui.text_edit_singleline(&mut self.rtc_server)
-                .accessible_name("Server public key");
-            if let Ok(identity) =
-                meshtastic_connect::softnode_signaling::Identity::from_seed(&self.rtc_seed)
-            {
-                ui.label(identity.public_key());
-            }
-            if ui.button("Create offer").clicked() {
-                let source = format!("webrtc:{}", self.rtc_server.trim());
-                let after = if self.journal_source == source {
-                    self.last_sync_point.unwrap_or_default()
-                } else {
-                    0
-                };
-                match transport::rtc::connect(
-                    &self.rtc_seed,
-                    self.rtc_server.trim().to_owned(),
-                    after,
-                    ui.ctx().clone(),
-                ) {
-                    Ok((link, pending)) => {
-                        self.prepare_journal(source);
-                        self.link = Some(link);
-                        self.rtc_pending = Some(pending);
-                        self.rtc_offer.clear();
-                        self.rtc_answer.clear();
-                        self.status = "Preparing offer".into();
-                    }
-                    Err(error) => self.status = error.to_string(),
-                }
-            }
-            if !self.rtc_offer.is_empty() {
-                if ui.button("Copy signed offer").clicked() {
-                    ui.ctx().copy_text(self.rtc_offer.clone());
-                }
-                ui.text_edit_multiline(&mut self.rtc_answer)
-                    .accessible_name("Signed server answer");
-                if ui.button("Apply answer").clicked()
-                    && let Some(pending) = self.rtc_pending.take()
-                    && pending.send(std::mem::take(&mut self.rtc_answer)).is_err()
-                {
-                    self.status = "Offer is no longer active".into();
-                }
-            }
-        });
+        ui.label("Softnode TCP address");
+        ui.text_edit_singleline(&mut self.tcp_address)
+            .accessible_name("Softnode TCP address");
+        if ui.button("Connect to TCP socket").clicked() {
+            let address = self.tcp_address.trim().to_owned();
+            self.prepare_journal(format!("tcp:{address}"));
+            self.status = "Connecting".into();
+            self.link = Some(transport::connect_tcp(
+                address,
+                self.last_sync_point.unwrap_or_default(),
+                ui.ctx().clone(),
+            ));
+        }
         if self.link.is_some() && ui.button("Disconnect").clicked() {
             self.link = None;
-            self.rtc_pending = None;
-            self.rtc_offer.clear();
             self.status = "Disconnected".into();
         }
     }
@@ -518,9 +469,6 @@ impl eframe::App for SoftNodeApp {
                                 }
                             });
 
-                            ui.menu_button("Connection", |ui| {
-                                self.connection_ui(ui);
-                            });
                             ui.label(&self.status);
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
@@ -569,5 +517,5 @@ impl eframe::App for SoftNodeApp {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;

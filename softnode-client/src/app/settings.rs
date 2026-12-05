@@ -39,8 +39,7 @@ impl Settings {
         let mut need_update = false;
 
         egui::CentralPanel::default().show(root_ui, |ui| {
-            #[cfg(target_arch = "wasm32")]
-            ui.label("Настройки хранятся локально в хранилище браузера");
+
             #[cfg(target_os = "windows")]
             ui.label("Настройки хранятся локально в %APPDATA%\\Softnode");
             #[cfg(target_os = "linux")]
@@ -92,8 +91,7 @@ impl Settings {
                     ui.fonts_mut(|f| f.layout_job(layout_job))
                 };
                 ui.collapsing("Информация о ключах", |ui| {
-                    #[cfg(target_arch = "wasm32")]
-                    ui.label("Ключи не передаются на сервер, а хранятся в браузере в локальном хранилище в открытом виде.");
+
 
                     ui.label("При применении ключей, все сообщения будут обновлены");
 

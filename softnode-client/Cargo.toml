@@ -8,8 +8,8 @@ bytes.workspace = true
 futures.workspace = true
 thiserror.workspace = true
 base64.workspace = true
-chrono = { workspace = true, features = ["serde", "wasmbind"] }
-eframe = { workspace = true, features = ["default_fonts", "accesskit", "persistence", "wayland", "x11"] }
+chrono = { workspace = true, features = ["serde"] }
+eframe = { workspace = true, features = ["default_fonts", "accesskit", "persistence", "wayland", "x11", "wgpu"] }
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 egui_extras = { workspace = true, features = ["syntect"] }
 egui_plot.workspace = true
@@ -23,24 +23,12 @@ serde_yaml_ng.workspace = true
 walkers = { workspace = true, features = ["serde"] }
 walkers_extras.workspace = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-webrtc.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }
 tokio-util = { workspace = true, features = ["codec"] }
-meshtastic-connect = { workspace = true, features = ["rtc"] }
 env_logger.workspace = true
-eframe = { workspace = true, features = ["wgpu"] }
 pollster.workspace = true
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-eframe = { workspace = true, features = ["glow"] }
-wasm-bindgen-futures.workspace = true
-wasmtimer.workspace = true
-wasm-bindgen.workspace = true
-js-sys.workspace = true
-web-sys = { workspace = true, features = ["RtcPeerConnection", "RtcDataChannel", "RtcSessionDescription", "RtcSessionDescriptionInit", "RtcSdpType", "RtcDataChannelType", "RtcDataChannelState", "RtcIceGatheringState", "MessageEvent", "Event"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+[dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
 
 [lints]

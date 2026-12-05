@@ -47,6 +47,8 @@ RULE build.env : keep `flake.nix` and `flake.lock` at the root; the dev
      shell provides the tools and system libraries for builds and checks
 THEN run the project commands with `nix develop --command` or from the
      dev shell
+RULE build.native : build only native binaries for the host platform
+THEN run `cargo clean` before each build, in the same environment as Cargo
 RULE build.cache : take cache settings from the caller's environment
 
 ## Commits
@@ -118,17 +120,12 @@ RULE dep.declare : in a workspace, versions are in `[workspace.dependencies]`,
      the lints in `[workspace.lints]`, the profile in the root Cargo.toml
 EX+  serde.workspace = true, lints.workspace = true
 
-## Wasm
-
-RULE wasm.loading : every wasm module has a page that shows its loading:
-     how much has come, then the start or the error
-WHY  a module is megabytes; a blank page reads as a broken one
-
 ## Checks
 
 RULE checks : all are clean before the work is reported done
 THEN cargo fmt --all
      cargo clippy --workspace --all-targets
+     cargo clean
      cargo build --workspace
      cargo test --workspace
      ! cargo tree --workspace -e normal,build --depth 1 --prefix none \

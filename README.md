@@ -18,15 +18,16 @@ Run the workspace checks in the dev shell.
 nix develop
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
+cargo clean
 cargo build --workspace
 cargo test --workspace
 ```
 
-Build the web client in the same shell.
+On Windows, install Rust and Protobuf, then build the desktop client:
 
 ```sh
-cd softnode-client
-trunk build --release
+cargo clean
+cargo build --locked --release -p softnode-client
 ```
 
 ## Connect to Softnode
@@ -41,10 +42,7 @@ ipc:
     1000:
       read: true
       send: [radio]
-rtc:
-  server_seed: REPLACE_WITH_SERVER_SEED
-  clients:
-    - REPLACE_WITH_CLIENT_PUBLIC_KEY
+tcp_listen: "127.0.0.1:8080"
 ```
 
 Use a socket directory owned by the service account and accessible to its
@@ -52,19 +50,11 @@ client group. Use the actual client UID and a connection name from the
 server config in place of `1000` and `radio`. If Softnode stops and its
 socket file remains, remove the file before starting Softnode again.
 
-Generate a different signing seed for the server and each WebRTC client.
+Open **Settings** and find **Connection**. Enter the server address and port in
+**Softnode TCP address**, then click **Connect to TCP socket**. On Linux
+you can also connect through the Unix socket.
 
-```sh
-head -c 32 /dev/urandom | base64 | tr '/+' '_-' | tr -d '='
-```
-
-Open **Connection** in the client. For local IPC, enter the socket path.
-For WebRTC, enter the client seed and the server public key from a trusted
-source. Add the public key shown by the client to the server's client list.
-Copy the signed offer into the Softnode terminal. Paste its signed answer
-into the client.
-
-The WebRTC provider uses host ICE candidates. The peers need a network path
-between them. Keep signing seeds private. To revoke access, remove the
-client public key from the server config. Softnode checks the list once a
-second and closes sessions whose keys have been removed.
+TCP is off when `tcp_listen` is absent. For remote use, bind to a reachable
+address and enter that address in the client. Anyone who can reach the TCP
+port can read the journal. TCP does not encrypt the connection or grant
+permission to send radio messages.

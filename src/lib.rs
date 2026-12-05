@@ -23,8 +23,3 @@ pub mod softnode {
     /// Largest encoded message accepted by either provider.
     pub const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 }
-/// Signed descriptions for the Softnode WebRTC provider.
-pub mod softnode_signaling;
-
-#[cfg(all(feature = "rtc", not(target_arch = "wasm32")))]
-pub mod softnode_rtc;

@@ -272,19 +272,12 @@ pub(crate) struct IpcAccess {
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
-pub(crate) struct RtcConfig {
-    pub(crate) server_seed: String,
-    #[serde(default)]
-    pub(crate) clients: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub(crate) struct SoftNodeConfig {
     pub(crate) transport: Vec<SoftNodeTransport>,
     #[serde(default)]
     pub(crate) ipc: Option<IpcConfig>,
     #[serde(default)]
-    pub(crate) rtc: Option<RtcConfig>,
+    pub(crate) tcp_listen: Option<std::net::SocketAddr>,
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
@@ -308,7 +301,7 @@ impl Default for SoftNodeConfig {
 
         Self {
             ipc: None,
-            rtc: None,
+            tcp_listen: None,
             transport: vec![Default::default()],
             name: "SoftNode".to_string(),
             short_name: "SFTN".to_string(),

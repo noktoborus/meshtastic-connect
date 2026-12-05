@@ -6,7 +6,6 @@ use meshtastic_connect::{
 };
 use prost::Message;
 
-pub(super) mod rtc;
 use super::data::{
     DataVariant, DecryptTarget, StoreMeshRxInfo, StoredMeshHeader, StoredMeshPacket,
 };
@@ -23,7 +22,6 @@ pub(super) struct Link {
 }
 
 pub(super) enum Event {
-    Offer(String),
     Reply(Reply),
     Status(String),
 }
@@ -113,27 +111,48 @@ pub(super) fn unpack(event: Event, packets: &mut Vec<StoredMeshPacket>, status: 
             *status = rejection.message;
         }
         Event::Reply(_) => {}
-        Event::Offer(_) => {}
         Event::Status(message) => *status = message,
     }
 }
 
+pub(super) fn connect_tcp(address: String, after: u64, ctx: egui::Context) -> Link {
+    connect(
+        async move { tokio::net::TcpStream::connect(address).await },
+        after,
+        ctx,
+        false,
+    )
+}
+
 #[cfg(unix)]
 pub(super) fn connect_ipc(path: String, after: u64, ctx: egui::Context) -> Link {
+    connect(
+        async move { tokio::net::UnixStream::connect(path).await },
+        after,
+        ctx,
+        true,
+    )
+}
+
+fn connect<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static>(
+    open: impl Future<Output = std::io::Result<T>> + Send + 'static,
+    after: u64,
+    ctx: egui::Context,
+    #[cfg_attr(not(unix), allow(unused_variables))] can_send: bool,
+) -> Link {
     use futures::{SinkExt, StreamExt};
-    use tokio::net::UnixStream;
     use tokio_util::codec::LengthDelimitedCodec;
 
     let (requests, mut commands) = mpsc::channel::<Request>(8);
     let (mut output, events) = mpsc::channel(256);
     std::thread::spawn(move || {
-        let mut run =
+        let run =
             || -> std::io::Result<()> {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
                 runtime.block_on(async {
-                let stream = UnixStream::connect(&path).await?;
+                let stream = open.await?;
                 let (mut writer, mut reader) = LengthDelimitedCodec::builder()
                     .max_frame_length(softnode::MAX_MESSAGE_SIZE)
                     .new_framed(stream)
@@ -166,6 +185,7 @@ pub(super) fn connect_ipc(path: String, after: u64, ctx: egui::Context) -> Link 
     Link {
         requests,
         events,
-        can_send: true,
+        #[cfg(unix)]
+        can_send,
     }
 }
