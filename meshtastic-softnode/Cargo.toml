@@ -1,29 +1,26 @@
 [package]
+edition = "2024"
 name = "meshtastic-softnode"
 version = "0.1.0"
-edition = "2024"
 
 [dependencies]
-axum = "0.8.6"
-axum-server = "0.7.2"
-chrono = "0.4.42"
-clap = { version = "4.5.48", features = ["derive"] }
-duration-string = { version = "0.5.3", features = ["serde"] }
-futures = "0.3.31"
-tokio-rusqlite = { version = "0.6.0", features = ["bundled"] }
-meshtastic-connect = { path = "../", features = ["transport"] }
-prost = "0.14.1"
-rand = "0.9.2"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_yaml_ng = "0.10.0"
-tokio = "1.47.1"
-tower-http = { version = "0.6.6", features = [
-    "fs",
-    "trace",
-    "cors",
-    "compression-full",
-] }
-tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
-softnode-client = { path = "../softnode-client" }
-rusqlite = { version = "*", features = ["bundled", "chrono", "vtab"] }
-rustls-acme = { version = "0.14.1", features = ["axum"] }
+serde_json.workspace = true
+webrtc.workspace = true
+base64.workspace = true
+bytes.workspace = true
+tokio-util = { workspace = true, features = ["codec"] }
+thiserror.workspace = true
+chrono.workspace = true
+clap = { workspace = true, features = ["derive"] }
+duration-string = { workspace = true, features = ["serde"] }
+futures.workspace = true
+meshtastic-connect = { workspace = true, features = ["transport", "rtc"] }
+prost.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_yaml_ng.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "net", "time"] }
+tokio-rusqlite = { workspace = true, features = ["bundled", "chrono"] }
+
+[lints]
+workspace = true

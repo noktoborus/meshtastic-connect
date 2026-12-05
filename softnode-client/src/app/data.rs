@@ -1,292 +1,114 @@
+//! Packet records and statistics used by the journal and client.
+
 use chrono::{DateTime, Utc};
 use meshtastic_connect::{
-    keyring::{Keyring, channel::ChannelHash, cryptor::Decrypt, key::Key, node_id::NodeId},
+    keyring::{Keyring, cryptor::Decrypt, key::Key, node_id::NodeId},
     meshtastic,
 };
 use prost::Message;
-use std::{collections::HashMap, fmt::Display};
+use std::collections::HashMap;
 
 use crate::app::node_book::NodeBook;
 
 use super::byte_node_id::ByteNodeId;
 
-pub struct JournalData {
-    pub timestamp: DateTime<Utc>,
-    pub hop_start: u32,
-    pub hop_limit: u32,
-    pub id: u32,
-    pub from: NodeId,
-    pub to: NodeId,
-    pub channel: ChannelHash,
-    pub via_mqtt: bool,
-    pub is_pki: bool,
-    pub is_encrypted: bool,
-    pub gateway: Option<NodeId>,
-    pub relay: ByteNodeId,
-    pub message_type: String,
-    pub message_hint: String,
-}
-
-impl From<StoredMeshPacket> for JournalData {
-    fn from(stored_mesh_packet: StoredMeshPacket) -> Self {
-        let message_type;
-        let is_encrypted;
-        let message_hint;
-
-        if let Some(data) = stored_mesh_packet.data {
-            match data {
-                DataVariant::Encrypted(_) => {
-                    message_type = "<encrypted>".into();
-                    message_hint = "".into();
-                    is_encrypted = true;
-                }
-                DataVariant::Decrypted(decrypt_target, data) => {
-                    match decrypt_target {
-                        DecryptTarget::Direct(_) => is_encrypted = false,
-                        DecryptTarget::PKI => is_encrypted = true,
-                        DecryptTarget::Channel(_) => is_encrypted = true,
-                    }
-                    message_type = data.portnum().as_str_name().into();
-                    message_hint = match data.portnum() {
-                        meshtastic::PortNum::TextMessageApp => {
-                            String::from_utf8_lossy(data.payload.as_slice()).into()
-                        }
-                        meshtastic::PortNum::NeighborinfoApp => {
-                            match meshtastic::NeighborInfo::decode(data.payload.as_slice()) {
-                                Ok(decoded) => format!("neighbor_info: {:?}", decoded),
-                                Err(e) => format!("<neighbor_info decoding error: {}>", e),
-                            }
-                        }
-                        meshtastic::PortNum::StoreForwardApp => {
-                            match meshtastic::StoreAndForward::decode(data.payload.as_slice()) {
-                                Ok(decoded) => format!("store_and_forward: {:?}", decoded),
-                                Err(e) => format!("<store_and_forward decoding error: {}>", e),
-                            }
-                        }
-                        meshtastic::PortNum::PositionApp => {
-                            match meshtastic::Position::decode(data.payload.as_slice()) {
-                                Ok(position) => vec![
-                                    format!("sensor_id: {}", position.sensor_id),
-                                    format!("latitude_i: {:?}", position.latitude_i),
-                                    format!("longitude_i: {:?}", position.longitude_i),
-                                    format!("sats_in_view: {}", position.sats_in_view),
-                                    format!("time: {}", position.time),
-                                    format!("timestamp: {}", position.timestamp),
-                                    format!("next_update: {}", position.next_update),
-                                ]
-                                .join("\n"),
-                                Err(e) => format!("<position decoding error: {}>", e),
-                            }
-                        }
-                        meshtastic::PortNum::NodeinfoApp => {
-                            match meshtastic::User::decode(data.payload.as_slice()) {
-                                Ok(node_info) => format!(
-                                    "hw_model: {:#x}\nid: {}\nshort_name: {}\nlong_name: {}\nrole: {:?}",
-                                    node_info.hw_model,
-                                    node_info.id,
-                                    node_info.short_name,
-                                    node_info.long_name,
-                                    node_info.role()
-                                ),
-                                Err(e) => format!("<node info decoding error: {}>", e),
-                            }
-                        }
-                        // meshtastic::PortNum::WaypointApp => todo!(),
-                        meshtastic::PortNum::TelemetryApp => {
-                            match meshtastic::Telemetry::decode(data.payload.as_slice()) {
-                                Ok(telemetry) => telemetry
-                                    .variant
-                                    .map_or("<empty>".to_string(), |v| match v {
-                                        meshtastic::telemetry::Variant::DeviceMetrics(
-                                            _device_metrics,
-                                        ) => "DeviceMetrics".to_string(),
-                                        meshtastic::telemetry::Variant::EnvironmentMetrics(
-                                            _environment_metrics,
-                                        ) => "EnvironmentMetrics".to_string(),
-                                        meshtastic::telemetry::Variant::AirQualityMetrics(
-                                            _air_quality_metrics,
-                                        ) => "AirQualityMetrics".to_string(),
-                                        meshtastic::telemetry::Variant::PowerMetrics(
-                                            _power_metrics,
-                                        ) => "PowerMetrics".to_string(),
-                                        meshtastic::telemetry::Variant::LocalStats(
-                                            _local_stats,
-                                        ) => "LocalStats".to_string(),
-                                        meshtastic::telemetry::Variant::HealthMetrics(
-                                            health_metrics,
-                                        ) => format!(
-                                            "HealthMetrics: {}{}{}",
-                                            health_metrics
-                                                .temperature
-                                                .map(|temp| format!("{} °C ", temp))
-                                                .unwrap_or("".to_string()),
-                                            health_metrics
-                                                .heart_bpm
-                                                .map(|bpm| format!("{} BPM ", bpm))
-                                                .unwrap_or("".to_string()),
-                                            health_metrics
-                                                .sp_o2
-                                                .map(|spo2| format!("SpO2 {}%", spo2))
-                                                .unwrap_or("".to_string()),
-                                        ),
-                                        meshtastic::telemetry::Variant::HostMetrics(
-                                            _host_metrics,
-                                        ) => "HostMetrics".to_string(),
-                                    })
-                                    .into(),
-                                Err(e) => format!("<decoding error: {}>", e),
-                            }
-                        }
-                        _ => "".into(),
-                    };
-                }
-                DataVariant::DecryptError(decrypt_error, _) => {
-                    is_encrypted = true;
-                    match decrypt_error {
-                        DecryptError::DecryptorNotFound => {
-                            message_type = "<encrypted>".into();
-                            message_hint = "".into();
-                        }
-                        DecryptError::DecryptFailed => {
-                            message_type = "<decrypt error>".into();
-                            message_hint = "error while decrypting".into();
-                        }
-                        DecryptError::ConstructFailed => {
-                            message_type = "<decrypt error>".into();
-                            message_hint = "protobuf error".into();
-                        }
-                    }
-                }
-            }
-        } else {
-            is_encrypted = false;
-            message_type = "<empty>".into();
-            message_hint = "".into();
-        };
-
-        JournalData {
-            id: stored_mesh_packet.header.id,
-            timestamp: stored_mesh_packet.store_timestamp,
-            hop_start: stored_mesh_packet.header.hop_start,
-            hop_limit: stored_mesh_packet.header.hop_limit,
-            from: stored_mesh_packet.header.from,
-            to: stored_mesh_packet.header.to,
-            channel: stored_mesh_packet.header.channel.into(),
-            via_mqtt: stored_mesh_packet.header.via_mqtt,
-            is_pki: stored_mesh_packet.header.pki_encrypted,
-            is_encrypted,
-            gateway: stored_mesh_packet.gateway,
-            relay: stored_mesh_packet.header.relay_node,
-            message_type,
-            message_hint,
-        }
-    }
-}
+pub use super::journal_data::JournalData;
+use super::telemetry_data::push_statistic;
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
+/// The key source for a decrypted payload.
 pub enum DecryptTarget {
+    /// Plain data with its original channel number.
     Direct(u32),
+    /// A key derived from the two peers.
     PKI,
+    /// The shared key for a named channel.
     Channel(String),
 }
 
 #[derive(Clone)]
+/// The payload stored with a packet.
 pub enum DataVariant {
+    /// The original ciphertext.
     Encrypted(Vec<u8>),
+    /// The key source and decoded payload.
     Decrypted(DecryptTarget, meshtastic::Data),
+    /// The failure and original ciphertext.
     DecryptError(DecryptError, Vec<u8>),
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
+/// The decryption outcome as stored in the journal.
 pub enum DecryptError {
+    /// The keyring has no matching key.
     DecryptorNotFound,
+    /// The cipher could not decrypt the payload.
     DecryptFailed,
+    /// The decrypted bytes were not a valid mesh payload.
     ConstructFailed,
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-enum DataVariantSerdeHelper {
-    Encrypted(Vec<u8>),
-    Decrypted(DecryptTarget, Vec<u8>),
-    DecryptError(DecryptError, Vec<u8>),
-}
-
-impl serde::Serialize for DataVariant {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            DataVariant::Encrypted(data) => DataVariantSerdeHelper::Encrypted(data.clone()),
-            DataVariant::Decrypted(target, data) => {
-                DataVariantSerdeHelper::Decrypted(target.clone(), data.encode_to_vec())
-            }
-            DataVariant::DecryptError(reason, data) => {
-                DataVariantSerdeHelper::DecryptError(reason.clone(), data.clone())
-            }
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for DataVariant {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let helper = DataVariantSerdeHelper::deserialize(deserializer)?;
-
-        match helper {
-            DataVariantSerdeHelper::Encrypted(items) => Ok(DataVariant::Encrypted(items)),
-            DataVariantSerdeHelper::Decrypted(target, items) => {
-                let data =
-                    meshtastic::Data::decode(items.as_slice()).map_err(serde::de::Error::custom)?;
-
-                Ok(DataVariant::Decrypted(target, data))
-            }
-            DataVariantSerdeHelper::DecryptError(reason, data) => {
-                Ok(DataVariant::DecryptError(reason, data))
-            }
-        }
-    }
-}
-
 #[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, PartialOrd)]
+/// Receive metrics supplied by the radio.
 pub struct StoreMeshRxInfo {
+    /// The time at which the radio received the packet.
     pub rx_time: DateTime<Utc>,
+    /// The received signal-to-noise ratio.
     pub rx_snr: f32,
+    /// The received signal strength.
     pub rx_rssi: i32,
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[derive(Clone)]
+/// The mesh packet header stored by the journal.
 pub struct StoredMeshHeader {
+    /// The sending node.
     pub from: NodeId,
+    /// The destination node or broadcast address.
     pub to: NodeId,
+    /// The wire channel hash.
     pub channel: u32,
+    /// The packet ID set by the sender.
     pub id: u32,
+    /// The packet priority as a protocol label.
     pub priority: String,
+    /// Whether the packet arrived through MQTT.
     pub via_mqtt: bool,
+    /// The radio receive metrics, if available.
     pub rx: Option<StoreMeshRxInfo>,
+    /// The remaining hop count.
     pub hop_limit: u32,
+    /// The hop limit set by the sender.
     pub hop_start: u32,
+    /// Whether the packet uses public-key encryption.
     pub pki_encrypted: bool,
+    /// The short address of the next hop.
     pub next_hop: ByteNodeId,
+    /// The short address of the last relay.
     pub relay_node: ByteNodeId,
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[derive(Clone)]
+/// One packet record returned by the journal API.
 pub struct StoredMeshPacket {
+    /// The journal sequence used for incremental sync.
     pub sequence_number: u64,
+    /// The time the server recorded the packet.
     pub store_timestamp: DateTime<chrono::Utc>,
+    /// The gateway that forwarded the packet, if known.
     pub gateway: Option<NodeId>,
+    /// The name of the server connection.
     pub connection_name: String,
+    /// Optional routing information from the connection.
     pub connection_hint: Option<String>,
+    /// The mesh packet header.
     pub header: StoredMeshHeader,
+    /// The payload and its decryption state, if present.
     pub data: Option<DataVariant>,
 }
 
 impl StoredMeshPacket {
-    // Decrypt data if possible or return error
+    /// Try to decrypt the stored payload with the current keyring.
     pub fn decrypt(mut self, keyring: &Keyring) -> Self {
         if let Some(data) = self.data {
             let data = match data {
@@ -326,264 +148,131 @@ impl StoredMeshPacket {
     }
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub struct PowerMetrics {
-    voltage: f32,
-    current: f32,
-}
-
-#[derive(
-    Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq, Hash, Clone, Copy, PartialOrd, Ord,
-)]
-pub enum TelemetryVariant {
-    // Host Metrics
-    UptimeSeconds,
-
-    // Environment
-    BarometricPressure,
-    EnvironmentTemperature,
-    UVLux,
-    Lux,
-    Iaq,
-    Humidity,
-    GasResistance,
-    Radiation,
-    // power metric with channel no (1-3)
-    PowerMetricVoltage(usize),
-    // power metric with channel no (1-3)
-    PowerMetricCurrent(usize),
-    //
-    AirUtilTx,
-    ChannelUtilization,
-    Voltage,
-    BatteryLevel,
-
-    // Health metrics
-    HeartRate,
-    SpO2,
-    HealthTemperature,
-    // AirQuality
-    AirPM10Standard,
-    AirPM25Standard,
-    AirPM100Standard,
-    AirPM10Environmental,
-    AirPM25Environmental,
-    AirPM100Environmental,
-    AirParticles03um,
-    AirParticles05um,
-    AirParticles10um,
-    AirParticles25um,
-    AirParticles50um,
-    AirParticles100um,
-    AirCo2,
-    AirCo2Temperature,
-    AirCo2Humidity,
-
-    // Paxcounter
-    PaxWifi,
-    PaxBLE,
-}
-
-impl Display for TelemetryVariant {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            TelemetryVariant::BarometricPressure => write!(f, "Pressure"),
-            TelemetryVariant::EnvironmentTemperature => write!(f, "Environment Temperature"),
-            TelemetryVariant::Lux => write!(f, "Lux"),
-            TelemetryVariant::UVLux => write!(f, "ULux"),
-            TelemetryVariant::Iaq => write!(f, "Iaq"),
-            TelemetryVariant::Humidity => write!(f, "Humidity"),
-            TelemetryVariant::GasResistance => write!(f, "Gas Resistance"),
-            TelemetryVariant::Radiation => write!(f, "Radiation"),
-            TelemetryVariant::PowerMetricVoltage(channel) => {
-                write!(f, "Voltage ch. {}", channel)
-            }
-            TelemetryVariant::PowerMetricCurrent(channel) => {
-                write!(f, "Current ch. {}", channel)
-            }
-            TelemetryVariant::AirUtilTx => write!(f, "Device Air Util Tx"),
-            TelemetryVariant::ChannelUtilization => write!(f, "Device Channel Utilization"),
-            TelemetryVariant::Voltage => write!(f, "Device Voltage"),
-            TelemetryVariant::BatteryLevel => write!(f, "Device Battery Level"),
-            TelemetryVariant::HeartRate => write!(f, "Heart Rate"),
-            TelemetryVariant::SpO2 => write!(f, "SpO2"),
-            TelemetryVariant::HealthTemperature => write!(f, "Health Temperature"),
-            TelemetryVariant::UptimeSeconds => write!(f, "Uptime Seconds"),
-            TelemetryVariant::AirPM10Standard => write!(f, "Air PM10 Standard"),
-            TelemetryVariant::AirPM25Standard => write!(f, "Air PM25 Standard"),
-            TelemetryVariant::AirPM100Standard => write!(f, "Air PM100 Standard"),
-            TelemetryVariant::AirPM10Environmental => write!(f, "Air PM10 Environmental"),
-            TelemetryVariant::AirPM25Environmental => write!(f, "Air PM25 Environmental"),
-            TelemetryVariant::AirPM100Environmental => write!(f, "Air PM100 Environmental"),
-            TelemetryVariant::AirParticles03um => write!(f, "Air Particles 0.3 um"),
-            TelemetryVariant::AirParticles05um => write!(f, "Air Particles 0.5 um"),
-            TelemetryVariant::AirParticles10um => write!(f, "Air Particles 10 um"),
-            TelemetryVariant::AirParticles25um => write!(f, "Air Particles 25 um"),
-            TelemetryVariant::AirParticles50um => write!(f, "Air Particles 50 um"),
-            TelemetryVariant::AirParticles100um => write!(f, "Air Particles 100 um"),
-            TelemetryVariant::AirCo2 => write!(f, "Air CO2"),
-            TelemetryVariant::AirCo2Temperature => write!(f, "Air CO2 Temperature"),
-            TelemetryVariant::AirCo2Humidity => write!(f, "Air CO2 Humidity"),
-            TelemetryVariant::PaxWifi => write!(f, "Paxcounter Wifi"),
-            TelemetryVariant::PaxBLE => write!(f, "Paxcounter BLE"),
-        }
-    }
-}
-
-macro_rules! push_statistic {
-    ($list:expr, $packet:expr) => {
-        if !$list.is_empty() {
-            for (i, v) in $list.iter().rev().enumerate() {
-                if v == &$packet {
-                    break;
-                }
-
-                if $packet.timestamp > v.timestamp {
-                    $list.insert($list.len() - i, $packet);
-                    break;
-                }
-            }
-        } else {
-            $list.push($packet);
-        }
-    };
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, PartialOrd)]
-pub struct TelemetryValue {
-    pub timestamp: DateTime<Utc>,
-    pub value: f64,
-}
-
-#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, PartialOrd)]
-pub struct NodeTelemetry {
-    pub values: Vec<TelemetryValue>,
-    pub min_peaks: Vec<TelemetryValue>,
-    pub max_peaks: Vec<TelemetryValue>,
-}
-
-impl NodeTelemetry {
-    pub fn push(&mut self, value: TelemetryValue) {
-        push_statistic!(self.values, value);
-        self.min_peaks.clear();
-        self.max_peaks.clear();
-
-        // Remove consecutive duplicate values to simplify peak detection
-        let mut compressed = Vec::new();
-        for value in &self.values {
-            if compressed
-                .last()
-                .map_or(true, |last: &TelemetryValue| last.value != value.value)
-            {
-                compressed.push(value.clone());
-            }
-        }
-
-        let delta_avg = compressed
-            .windows(2)
-            .map(|w| (w[1].value - w[0].value).abs())
-            .sum::<f64>()
-            / (self.values.len().saturating_sub(1) as f64);
-
-        // recalc min/max
-        for w in compressed.windows(3) {
-            let [prev, current, next] = w else {
-                continue;
-            };
-            let da = (current.value - prev.value).abs();
-            let db = (current.value - next.value).abs();
-            if da < delta_avg || db < delta_avg {
-                continue;
-            }
-            if current.value < prev.value && current.value < next.value {
-                self.min_peaks.push(current.clone());
-            } else if current.value > prev.value && current.value > next.value {
-                self.max_peaks.push(current.clone());
-            }
-        }
-    }
-}
+pub use super::telemetry_data::{NodeTelemetry, PowerMetrics, TelemetryValue, TelemetryVariant};
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq)]
+/// A position reported by a node.
 pub struct Position {
+    /// The sequence number in the position report.
     pub seq_number: u32,
+    /// The time of the observation or packet.
     pub timestamp: DateTime<Utc>,
+    /// Latitude in degrees.
     pub latitude: f64,
+    /// Longitude in degrees.
     pub longitude: f64,
+    /// Altitude in meters.
     pub altitude: i32,
+    /// Ground speed reported by the radio.
     pub speed: u32,
+    /// Number of coordinate bits kept in the report.
     pub precision_bits: u32,
+    /// The bounds of the area covered by the reported coordinates.
     pub precision_bounds: Vec<geo::Point>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq, PartialOrd)]
+/// The classification of a packet in the node history.
 pub enum NodePacketType {
+    /// A decoded payload labeled with its port name.
     Normal(String),
+    /// An encrypted payload that has not been decoded.
     CannotDecrypt,
+    /// A payload that could not be processed.
     Error,
+    /// A packet without a payload.
     Empty,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq, PartialOrd)]
+/// Packet details kept in the node history.
 pub struct NodePacket {
+    /// The time of the observation or packet.
     pub timestamp: DateTime<Utc>,
+    /// The payload type or processing failure.
     pub packet_type: NodePacketType,
+    /// The destination node or broadcast address.
     pub to: NodeId,
+    /// The wire channel hash.
     pub channel: u32,
+    /// The receive metrics, if available.
     pub rx_info: Option<StoreMeshRxInfo>,
+    /// The gateway that forwarded the packet, if known.
     pub gateway: Option<NodeId>,
+    /// The packet ID set by the sender.
     pub packet_id: u32,
+    /// The remaining hop count.
     pub hop_limit: u32,
+    /// The number of hops traveled, if known.
     pub hop_distance: Option<u32>,
+    /// Whether the packet arrived through MQTT.
     pub via_mqtt: bool,
+    /// Whether the same packet was seen recently.
     pub is_duplicate: bool,
 }
 
-// Public key variant
 #[derive(Default, serde::Deserialize, serde::Serialize, PartialEq, Clone)]
+/// The state of a node’s announced public key.
 pub enum PublicKey {
     #[default]
+    /// The node has not announced a key.
     None,
-    // Normal key: set while message's decoding
+    /// The public key from the node announcement.
     Key(Key),
-    // Key used by another node, set on nodes' list processing stage
+    /// A key also announced by another node.
     Compromised(Key),
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize, PartialEq)]
+/// Details announced by a node.
 pub struct NodeInfoExtended {
+    /// The time of the observation or packet.
     pub timestamp: DateTime<Utc>,
+    /// The textual ID announced by the node.
     pub announced_node_id: String,
+    /// The full name announced by the node.
     pub long_name: String,
+    /// The short name announced by the node.
     pub short_name: String,
+    /// The public key and its current status.
     pub pkey: PublicKey,
+    /// Whether the node advertises an amateur radio license.
     pub is_licensed: bool,
+    /// Whether the node reports that it cannot receive messages.
     pub is_unmessagable: Option<bool>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, PartialEq)]
+/// An observation of a packet forwarded by a gateway.
 pub struct GatewayInfo {
+    /// The time of the observation or packet.
     pub timestamp: DateTime<Utc>,
+    /// The receive metrics, if available.
     pub rx_info: Option<StoreMeshRxInfo>,
+    /// The remaining hop count.
     pub hop_limit: u32,
+    /// The number of hops traveled, if known.
     pub hop_distance: Option<u32>,
+    /// Whether the packet arrived through MQTT.
     pub via_mqtt: bool,
+    /// The packet ID set by the sender.
     pub packet_id: u32,
 }
 
 impl From<&StoredMeshPacket> for GatewayInfo {
     fn from(stored_mesh_packet: &StoredMeshPacket) -> Self {
-        let rx_info = if let Some(rx_info) = &stored_mesh_packet.header.rx {
-            if rx_info.rx_rssi > RSSI_UPPER_THRESHOLD || rx_info.rx_rssi < RSSI_LOWER_THRESHOLD {
-                None
-            } else if rx_info.rx_snr > SNR_UPPER_THRESHOLD || rx_info.rx_snr < SNR_LOWER_THRESHOLD {
-                None
-            } else {
-                Some(rx_info.clone())
-            }
-        } else {
-            None
-        };
+        let rx_info = stored_mesh_packet
+            .header
+            .rx
+            .as_ref()
+            .filter(|info| {
+                let rssi_outside_range =
+                    info.rx_rssi > RSSI_UPPER_THRESHOLD || info.rx_rssi < RSSI_LOWER_THRESHOLD;
+                let snr_outside_range =
+                    info.rx_snr > SNR_UPPER_THRESHOLD || info.rx_snr < SNR_LOWER_THRESHOLD;
+                !(rssi_outside_range || snr_outside_range)
+            })
+            .cloned();
 
         let hop_distance =
             if stored_mesh_packet.header.hop_start >= stored_mesh_packet.header.hop_limit {
@@ -604,26 +293,36 @@ impl From<&StoredMeshPacket> for GatewayInfo {
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
+/// A radio neighbor reported by a node.
 pub struct NeighborInfo {
+    /// The mesh address of the node.
     pub node_id: NodeId,
+    /// The reported signal-to-noise ratio.
     pub snr: f32,
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
+/// The client’s history and current state for a node.
 pub struct NodeInfo {
+    /// The mesh address of the node.
     pub node_id: NodeId,
+    /// The history of node announcements.
     pub extended_info_history: Vec<NodeInfoExtended>,
+    /// The history of received positions.
     pub position: Vec<Position>,
+    /// An estimate made from radio observations.
     pub assumed_position: Option<geo::Point>,
+    /// Measurement series by kind.
     pub telemetry: HashMap<TelemetryVariant, NodeTelemetry>,
+    /// The history of packets sent by the node.
     pub packet_statistics: Vec<NodePacket>,
+    /// Received packets that this node forwarded, by sender.
     pub gateway_for: HashMap<NodeId, Vec<GatewayInfo>>,
+    /// The last observation from each gateway.
     pub gatewayed_by: HashMap<NodeId, GatewayInfo>,
-    /// Список соседей узла, полученных из сообщения
-    /// `NeighborInfoApp` и дату получения этих данных
+    /// The last neighbor report and the time it arrived.
     pub neighbor_info: Option<(DateTime<Utc>, Vec<NeighborInfo>)>,
-    /// Список каналов, в которых узел был замечен
-    /// и время последнего присутствия в канале
+    /// The last time the node was seen on each channel.
     pub seen_in_channels: HashMap<u32, DateTime<Utc>>,
 }
 
@@ -639,18 +338,23 @@ impl NodeInfo {
         telemetry_store.push(telemetry);
     }
 
+    /// Use the journal timestamp for telemetry because the node clock can be wrong.
     fn update_using_data(
         &mut self,
         stored_timestamp: DateTime<Utc>,
         data: &meshtastic::Data,
         nodebook: &NodeBook,
         is_duplicate: bool,
-    ) -> Result<meshtastic::PortNum, String> {
+    ) -> crate::Result<meshtastic::PortNum> {
         match data.portnum() {
             meshtastic::PortNum::NeighborinfoApp => {
-                let received_neighbor_info =
-                    meshtastic::NeighborInfo::decode(data.payload.as_slice())
-                        .map_err(|e| e.to_string())?;
+                let received_neighbor_info = meshtastic::NeighborInfo::decode(
+                    data.payload.as_slice(),
+                )
+                .map_err(|source| crate::Error::Payload {
+                    port: data.portnum(),
+                    source,
+                })?;
 
                 let mut neighbor_info = Vec::new();
                 for neighbor in received_neighbor_info.neighbors {
@@ -659,23 +363,24 @@ impl NodeInfo {
                         snr: neighbor.snr,
                     });
                 }
-                neighbor_info.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+                neighbor_info.sort_by_key(|a| a.node_id);
                 self.neighbor_info = Some((stored_timestamp, neighbor_info));
             }
             meshtastic::PortNum::PositionApp => {
-                let mesh_position = meshtastic::Position::decode(data.payload.as_slice())
-                    .map_err(|e| e.to_string())?;
+                let mesh_position =
+                    meshtastic::Position::decode(data.payload.as_slice()).map_err(|source| {
+                        crate::Error::Payload {
+                            port: data.portnum(),
+                            source,
+                        }
+                    })?;
 
                 if !is_duplicate {
-                    let altitude = if let Some(altitude) = mesh_position.altitude {
-                        altitude
-                    } else if let Some(altitude) = mesh_position.altitude_hae {
-                        altitude
-                    } else if let Some(altitude) = mesh_position.altitude_geoidal_separation {
-                        altitude
-                    } else {
-                        0
-                    };
+                    let altitude = mesh_position
+                        .altitude
+                        .or(mesh_position.altitude_hae)
+                        .or(mesh_position.altitude_geoidal_separation)
+                        .unwrap_or_default();
 
                     let mut latitude = mesh_position.latitude_i() as f64 * 1e-7;
                     let mut longitude = mesh_position.longitude_i() as f64 * 1e-7;
@@ -685,7 +390,7 @@ impl NodeInfo {
                         log::info!("Skip point in zone id: {:?}", zone_name);
                     } else {
                         let timestamp = DateTime::from_timestamp(mesh_position.timestamp as i64, 0)
-                            .unwrap_or(Default::default());
+                            .unwrap_or_default();
 
                         let precision_bounds = if mesh_position.precision_bits < 32
                             && mesh_position.precision_bits != 0
@@ -747,22 +452,28 @@ impl NodeInfo {
                 }
             }
             meshtastic::PortNum::NodeinfoApp => {
-                let user =
-                    meshtastic::User::decode(data.payload.as_slice()).map_err(|e| e.to_string())?;
+                let user = meshtastic::User::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
 
-                let mut pkey = if user.public_key.len() > 0 {
-                    PublicKey::Key(Key::try_from(user.public_key)?)
+                let mut pkey = if !user.public_key.is_empty() {
+                    PublicKey::Key(
+                        Key::try_from(user.public_key)
+                            .map_err(|source| crate::Error::PublicKey { source })?,
+                    )
                 } else {
                     PublicKey::None
                 };
 
                 if !is_duplicate {
-                    if let Some(last_extended) = self.extended_info_history.last() {
-                        if let PublicKey::Compromised(previous_key) = last_extended.pkey {
-                            if PublicKey::Key(previous_key) == pkey {
-                                pkey = PublicKey::Compromised(previous_key);
-                            }
-                        }
+                    if let Some(last_extended) = self.extended_info_history.last()
+                        && let PublicKey::Compromised(previous_key) = last_extended.pkey
+                        && PublicKey::Key(previous_key) == pkey
+                    {
+                        pkey = PublicKey::Compromised(previous_key);
                     }
 
                     let node_info_extended = NodeInfoExtended {
@@ -779,23 +490,17 @@ impl NodeInfo {
                 }
             }
             meshtastic::PortNum::TelemetryApp => {
-                let telemetry = meshtastic::Telemetry::decode(data.payload.as_slice())
-                    .map_err(|e| e.to_string())?;
-                // let timestamp = DateTime::from_timestamp(telemetry.time as i64, 0)
-                //     .map(|v| {
-                //         if v == DateTime::<Utc>::default() {
-                //             stored_timestamp
-                //         } else {
-                //             v
-                //         }
-                //     })
-                //     .unwrap_or_else(|| stored_timestamp);
-                //
-                // Received timestamp may be buggy, so use the stored timestamp
+                let telemetry =
+                    meshtastic::Telemetry::decode(data.payload.as_slice()).map_err(|source| {
+                        crate::Error::Payload {
+                            port: data.portnum(),
+                            source,
+                        }
+                    })?;
                 let timestamp = stored_timestamp;
 
                 if !is_duplicate {
-                    match telemetry.variant.ok_or(format!("Telemetry is empty"))? {
+                    match telemetry.variant.ok_or(crate::Error::EmptyTelemetry)? {
                         meshtastic::telemetry::Variant::DeviceMetrics(device_metrics) => {
                             if let Some(air_util_tx) = device_metrics.air_util_tx {
                                 self.push_telemetry(
@@ -811,23 +516,23 @@ impl NodeInfo {
                                     channel_utilization as f64,
                                 );
                             }
-                            if let Some(voltage) = device_metrics.voltage {
-                                if voltage > 0.0 {
-                                    self.push_telemetry(
-                                        timestamp,
-                                        TelemetryVariant::Voltage,
-                                        voltage as f64,
-                                    );
-                                }
+                            if let Some(voltage) = device_metrics.voltage
+                                && voltage > 0.0
+                            {
+                                self.push_telemetry(
+                                    timestamp,
+                                    TelemetryVariant::Voltage,
+                                    voltage as f64,
+                                );
                             }
-                            if let Some(battery_level) = device_metrics.battery_level {
-                                if battery_level < 101 {
-                                    self.push_telemetry(
-                                        timestamp,
-                                        TelemetryVariant::BatteryLevel,
-                                        battery_level as f64,
-                                    );
-                                }
+                            if let Some(battery_level) = device_metrics.battery_level
+                                && battery_level < 101
+                            {
+                                self.push_telemetry(
+                                    timestamp,
+                                    TelemetryVariant::BatteryLevel,
+                                    battery_level as f64,
+                                );
                             }
                         }
                         meshtastic::telemetry::Variant::EnvironmentMetrics(environment_metrics) => {
@@ -1080,8 +785,13 @@ impl NodeInfo {
                 }
             }
             meshtastic::PortNum::PaxcounterApp => {
-                let paxcount = meshtastic::Paxcount::decode(data.payload.as_slice())
-                    .map_err(|e| e.to_string())?;
+                let paxcount =
+                    meshtastic::Paxcount::decode(data.payload.as_slice()).map_err(|source| {
+                        crate::Error::Payload {
+                            port: data.portnum(),
+                            source,
+                        }
+                    })?;
                 let timestamp = stored_timestamp;
 
                 self.push_telemetry(timestamp, TelemetryVariant::PaxWifi, paxcount.wifi as f64);
@@ -1092,6 +802,7 @@ impl NodeInfo {
         Ok(data.portnum())
     }
 
+    /// Record a packet forwarded by this node.
     pub fn update_as_gateway(&mut self, stored_mesh_packet: &StoredMeshPacket) {
         if self.node_id != stored_mesh_packet.header.from {
             let gateway_info = stored_mesh_packet.into();
@@ -1099,12 +810,14 @@ impl NodeInfo {
             let list = self
                 .gateway_for
                 .entry(stored_mesh_packet.header.from)
-                .or_insert(Default::default());
+                .or_default();
 
             push_statistic!(list, gateway_info);
         }
     }
 
+    /// Record a packet sent by this node and process its payload.
+    /// Repeated copies count as duplicates for thirty minutes after reception.
     pub fn update(&mut self, stored_mesh_packet: &StoredMeshPacket, nodebook: &NodeBook) {
         let current_time = chrono::Utc::now();
         let timestamp = stored_mesh_packet.store_timestamp;
@@ -1112,32 +825,24 @@ impl NodeInfo {
             .packet_statistics
             .iter()
             .rev()
-            .take_while(|v|
-                // I believe that 30 minutes is enough to consider it a duplicate
-                // Duplicate can be received as retranslation from another node
-                // or from very slow MQTT
-                v.timestamp > current_time - chrono::Duration::minutes(30))
+            .take_while(|v| v.timestamp > current_time - chrono::Duration::minutes(30))
             .find(|v| v.packet_id == stored_mesh_packet.header.id)
             .is_some();
 
         self.seen_in_channels
-            .entry(stored_mesh_packet.header.channel.into())
+            .entry(stored_mesh_packet.header.channel)
             .and_modify(|v| *v = timestamp)
             .or_insert(timestamp);
 
-        // TODO: move to perday_telemetry
-        // self.push_telemetry(timestamp, TelemetryVariant::MeshPacket, 1);
         let packet_type = if let Some(data) = &stored_mesh_packet.data {
             match data {
                 DataVariant::Encrypted(_) => NodePacketType::CannotDecrypt,
                 DataVariant::Decrypted(_, data) => {
                     match self.update_using_data(timestamp, data, nodebook, is_duplicate) {
-                        Ok(portnum) => NodePacketType::Normal(format!("{}", portnum.as_str_name())),
+                        Ok(portnum) => NodePacketType::Normal(portnum.as_str_name().to_string()),
                         Err(e) => {
                             log::error!("Failed to update using data: {}", e);
                             NodePacketType::Error
-                            // TODO: move to perday_telemetry
-                            // self.push_telemetry(timestamp, TelemetryVariant::CorruptedPacket, 1);
                         }
                     }
                 }
@@ -1146,17 +851,15 @@ impl NodeInfo {
             }
         } else {
             NodePacketType::Empty
-            // TODO: move to perday_telemetry
-            // self.push_telemetry(timestamp, TelemetryVariant::EmptyPackets, 1);
         };
 
-        if let Some(gateway) = stored_mesh_packet.gateway {
-            if gateway != stored_mesh_packet.header.from {
-                self.gatewayed_by
-                    .entry(gateway)
-                    .and_modify(|v| *v = stored_mesh_packet.into())
-                    .or_insert_with(|| stored_mesh_packet.into());
-            }
+        if let Some(gateway) = stored_mesh_packet.gateway
+            && gateway != stored_mesh_packet.header.from
+        {
+            self.gatewayed_by
+                .entry(gateway)
+                .and_modify(|v| *v = stored_mesh_packet.into())
+                .or_insert_with(|| stored_mesh_packet.into());
         }
 
         let hop_distance =
@@ -1170,7 +873,7 @@ impl NodeInfo {
             timestamp,
             packet_type,
             to: stored_mesh_packet.header.to,
-            channel: stored_mesh_packet.header.channel.into(),
+            channel: stored_mesh_packet.header.channel,
             rx_info: stored_mesh_packet.header.rx.clone(),
             gateway: stored_mesh_packet.gateway,
             packet_id: stored_mesh_packet.header.id,

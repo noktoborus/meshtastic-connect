@@ -1,23 +1,21 @@
 use crate::router::ConnectionName;
 use chrono::{DateTime, Utc};
+use meshtastic_connect::softnode::Packet;
 use meshtastic_connect::{keyring::node_id::NodeId, meshtastic, transport::mqtt::ConnectionHint};
 use prost::Message;
-use softnode_client::app::{
-    byte_node_id::ByteNodeId,
-    data::{DataVariant, DecryptTarget, StoreMeshRxInfo, StoredMeshHeader, StoredMeshPacket},
-};
-use tokio_rusqlite::{Connection, params};
+use tokio_rusqlite::{Connection, params, rusqlite};
 
 #[derive(Clone)]
 pub(crate) struct SQLite {
     conn: Connection,
+    pub(crate) changes: tokio::sync::watch::Sender<()>,
 }
 
 impl SQLite {
     pub(crate) async fn new(db_path: &str) -> tokio_rusqlite::Result<Self> {
         let conn = Connection::open(db_path).await?;
         conn.call(|conn| {
-            Ok(conn.execute(
+            conn.execute(
                 "CREATE TABLE IF NOT EXISTS mesh_packets (
                 log_time TEXT NOT NULL DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')),
                 id INTEGER NOT NULL,
@@ -45,125 +43,109 @@ impl SQLite {
                 sequence_number INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT
             )",
                 [],
-            ))
+            )
         })
-        .await??;
+        .await?;
 
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            changes: tokio::sync::watch::channel(()).0,
+        })
     }
 
-    pub(crate) async fn select_packets(
-        &self,
-        from: Option<u64>,
-        limit: usize,
-    ) -> tokio_rusqlite::Result<Vec<StoredMeshPacket>> {
+    pub(crate) async fn select_packet(&self, after: u64) -> tokio_rusqlite::Result<Option<Packet>> {
+        use rusqlite::OptionalExtension;
+
+        let Ok(cursor) = i64::try_from(after) else {
+            return Ok(None);
+        };
         self.conn
             .call(move |conn| {
-                let query = if let Some(from) = from {
-                    format!("SELECT * FROM mesh_packets WHERE sequence_number > {} ORDER BY sequence_number ASC LIMIT {}", from, limit)
-                } else {
-                    format!(
-                        "SELECT * FROM mesh_packets WHERE log_time > datetime('now', '-1 day') ORDER BY sequence_number ASC LIMIT {}",
-                        limit
-                    )
-                };
-
-                let mut stmt = conn.prepare(query.as_str())?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        let from: String = row.get(2)?;
-                        let to: String = row.get(3)?;
-                        let next_hop: u32 = row.get(15)?;
-                        let relay_node: u32 = row.get(16)?;
-                        let data: Option<Vec<u8>> = row.get(19)?;
-                        let data = if let Some(data) = data {
-                            let portnum: Option<String> = row.get(18)?;
-
-                            if portnum.is_some() {
-                                let data = meshtastic::Data::decode(data.as_slice())
-                                    .map_err(|e| rusqlite::Error::ModuleError(e.to_string()))?;
-                                Some(DataVariant::Decrypted(DecryptTarget::Direct(row.get(4)?), data))
-                            } else {
-                                Some(DataVariant::Encrypted(data))
-                            }
-                        } else {
-                            None
+                conn.query_row(
+                    r#"SELECT id, "from", "to", channel, rx_time, rx_snr, hop_limit,
+                 want_ack, priority, rx_rssi, via_mqtt, hop_start, public_key, pki_encrypted,
+                 next_hop, relay_node, port_num, data, connection_name, connection_hint,
+                 gateway, sequence_number, log_time FROM mesh_packets
+                 WHERE sequence_number > ?1 ORDER BY sequence_number LIMIT 1"#,
+                    [cursor],
+                    |row| {
+                        let node = |column| -> rusqlite::Result<Option<u32>> {
+                            row.get::<_, Option<String>>(column)?
+                                .map(|value| {
+                                    NodeId::try_from(value).map(u32::from).map_err(|error| {
+                                        rusqlite::Error::FromSqlConversionFailure(
+                                            column,
+                                            rusqlite::types::Type::Text,
+                                            Box::new(error),
+                                        )
+                                    })
+                                })
+                                .transpose()
                         };
-
-                        let gateway_or_not: Option<String> = row.get(22)?;
-                        let gateway = if let Some(gateway) = gateway_or_not {
-                            Some(NodeId::try_from(gateway).unwrap())
-                        } else {
-                            None
-                        };
-                        let rx_time: DateTime<Utc> = row.get(5)?;
-                        let rx_snr = row.get(6)?;
-                        let rx_rssi = row.get(10)?;
-                        let rx = if rx_time.timestamp() != 0 || (rx_snr != 0.0 && rx_rssi != 0) {
-                            Some(StoreMeshRxInfo {
-                                rx_time,
-                                rx_snr,
-                                rx_rssi,
+                        let encoded: Option<Vec<u8>> = row.get(17)?;
+                        let is_decoded = row.get::<_, Option<String>>(16)?.is_some();
+                        let payload_variant = encoded
+                            .map(|bytes| {
+                                if is_decoded {
+                                    meshtastic::Data::decode(bytes.as_slice())
+                                        .map(meshtastic::mesh_packet::PayloadVariant::Decoded)
+                                        .map_err(|error| {
+                                            rusqlite::Error::FromSqlConversionFailure(
+                                                17,
+                                                rusqlite::types::Type::Blob,
+                                                Box::new(error),
+                                            )
+                                        })
+                                } else {
+                                    Ok(meshtastic::mesh_packet::PayloadVariant::Encrypted(bytes))
+                                }
                             })
-                        } else {
-                            None
+                            .transpose()?;
+                        let rx_time: DateTime<Utc> = row.get(4)?;
+                        let mesh = meshtastic::MeshPacket {
+                            id: row.get(0)?,
+                            from: node(1)?.unwrap_or_default(),
+                            to: node(2)?.unwrap_or_default(),
+                            channel: row.get(3)?,
+                            rx_time: u32::try_from(rx_time.timestamp()).unwrap_or_default(),
+                            rx_snr: row.get(5)?,
+                            hop_limit: row.get(6)?,
+                            want_ack: row.get(7)?,
+                            priority: row.get(8)?,
+                            rx_rssi: row.get(9)?,
+                            via_mqtt: row.get(10)?,
+                            hop_start: row.get(11)?,
+                            public_key: row.get::<_, Option<Vec<u8>>>(12)?.unwrap_or_default(),
+                            pki_encrypted: row.get(13)?,
+                            next_hop: row.get(14)?,
+                            relay_node: row.get(15)?,
+                            payload_variant,
+                            ..Default::default()
                         };
-                        let priority: i32 = row.get(9)?;
-                        let priority = match meshtastic::mesh_packet::Priority::try_from(priority)
-                        {
-                            Ok(priority) => priority.as_str_name().to_string(),
-                            Err(_) => {
-                                priority.to_string()
-                            },
-                        };
-
-                        let header = StoredMeshHeader {
-                            from: NodeId::try_from(from).unwrap(),
-                            to: NodeId::try_from(to).unwrap(),
-                            channel: row.get(4)?,
-                            id: row.get(1)?,
-                            rx,
-                            hop_limit: row.get(7)?,
-                            // want_ack: row.get(8)?,
-                            priority,
-                            via_mqtt: row.get(11)?,
-                            hop_start: row.get(12)?,
-                            // public_key: row.get(13)?,
-                            pki_encrypted: row.get(14)?,
-                            next_hop: ByteNodeId::from(next_hop),
-                            relay_node: ByteNodeId::from(relay_node),
-                        };
-
-                        Ok(StoredMeshPacket {
-                            sequence_number: row.get(23)?,
-                            gateway,
-                            store_timestamp: row.get(0)?,
-                            connection_name: row.get(20)?,
-                            connection_hint: row.get(21)?,
-                            header,
-                            data,
+                        let sequence: i64 = row.get(21)?;
+                        let timestamp: DateTime<Utc> = row.get(22)?;
+                        Ok(Packet {
+                            sequence: u64::try_from(sequence).map_err(|_| {
+                                rusqlite::Error::IntegralValueOutOfRange(21, sequence)
+                            })?,
+                            stored_at_ms: timestamp.timestamp_millis(),
+                            mesh_packet: mesh.encode_to_vec(),
+                            gateway: node(20)?,
+                            connection: row.get::<_, Option<String>>(18)?.unwrap_or_default(),
+                            connection_hint: row.get(19)?,
                         })
-                    })
-                    .map_err(|e| tokio_rusqlite::Error::Rusqlite(e))?;
-
-                let mut list = Vec::new();
-
-                for row in rows {
-                    match row {
-                        Ok(row) => list.push(row),
-                        Err(e) => {
-                            println!("row process error: {}", e);
-                            continue;
-                        }
-                    }
-                }
-
-                Ok(list)
+                    },
+                )
+                .optional()
             })
             .await
     }
 
-    // `port_num.is_some()` indecates that data is not encoded
+    /// Store the received packet. A port number marks a decoded payload.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The packet and its receive metadata make up one journal row."
+    )]
     pub(crate) async fn insert_packet(
         &self,
         gateway: Option<NodeId>,
@@ -177,14 +159,10 @@ impl SQLite {
         let connection_name = connection_name.clone();
         let connection_hint = connection_hint.clone();
         let packet = packet.clone();
-        let data = if let Some(data) = data {
-            Some(data.clone())
-        } else {
-            None
-        };
+        let data = data.cloned();
 
         self.conn.call(move |conn|  {
-            Ok(conn.execute(
+            conn.execute(
             "INSERT INTO mesh_packets (
                 'from', 'to', channel, id, rx_time, rx_snr, hop_limit, want_ack,
                 priority, rx_rssi, via_mqtt, hop_start, public_key, pki_encrypted,
@@ -214,8 +192,62 @@ impl SQLite {
                 connection_hint,
                 gateway.map(|v| v.to_string()),
             ],
-        ))
-        }).await??;
+        )
+        }).await?;
+        self.changes.send_replace(());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn journal_resumes_after_the_last_sequence() {
+        let journal = SQLite::new(":memory:").await.unwrap();
+        let mut changes = journal.changes.subscribe();
+        for id in [21, 22] {
+            journal
+                .insert_packet(
+                    Some(13.into()),
+                    &"radio".into(),
+                    None,
+                    &meshtastic::MeshPacket {
+                        id,
+                        from: 42,
+                        to: u32::MAX,
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        changes.changed().await.unwrap();
+
+        let first = journal.select_packet(0).await.unwrap().unwrap();
+        let next = journal
+            .select_packet(first.sequence)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.sequence, first.sequence + 1);
+        assert_eq!(
+            meshtastic::MeshPacket::decode(next.mesh_packet.as_slice())
+                .unwrap()
+                .id,
+            22
+        );
+        assert_eq!(next.gateway, Some(13));
+        assert!(
+            journal
+                .select_packet(next.sequence)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

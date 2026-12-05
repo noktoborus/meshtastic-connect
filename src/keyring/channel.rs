@@ -1,7 +1,11 @@
+//! Channel records and their wire hashes.
+
 use super::key::Key;
+use crate::Error;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Hash, Copy)]
+/// The channel hash carried in a mesh packet.
 pub struct ChannelHash(u32);
 
 impl serde::Serialize for ChannelHash {
@@ -24,19 +28,17 @@ impl<'de> serde::Deserialize<'de> for ChannelHash {
 }
 
 impl TryFrom<&str> for ChannelHash {
-    type Error = std::num::ParseIntError;
+    type Error = Error;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
-        if s.ends_with("h") {
-            Ok(u32::from_str_radix(&s[..s.len() - 1], 16)?.into())
-        } else {
-            Ok(u32::from_str_radix(s, 16)?.into())
-        }
+        u32::from_str_radix(s.strip_suffix('h').unwrap_or(s), 16)
+            .map(Self)
+            .map_err(|source| Error::ChannelHash { source })
     }
 }
 
 impl TryFrom<String> for ChannelHash {
-    type Error = std::num::ParseIntError;
+    type Error = Error;
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
         s.as_str().try_into()
@@ -44,6 +46,7 @@ impl TryFrom<String> for ChannelHash {
 }
 
 impl ChannelHash {
+    /// Wrap a wire channel hash.
     pub fn new(value: u32) -> Self {
         ChannelHash(value)
     }
@@ -74,9 +77,13 @@ impl From<ChannelHash> for u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Hash)]
+/// A channel identified by its hash and shared key.
 pub struct Channel {
+    /// The channel name, when known.
     pub name: Option<String>,
+    /// The shared key.
     pub key: Key,
+    /// The hash used to match packets to this channel.
     pub channel_hash: ChannelHash,
 }
 
@@ -97,7 +104,7 @@ impl serde::Serialize for Channel {
     {
         let (name, channel_hash) = if let Some(ref name) = self.name {
             let chan_hash = Self::generate_hash(name.as_str(), self.key.as_bytes()) as u32;
-            if chan_hash == self.channel_hash.into() {
+            if chan_hash == u32::from(self.channel_hash) {
                 (Some(name.clone()), None)
             } else {
                 (Some(name.clone()), Some(chan_hash.to_string()))
@@ -108,7 +115,7 @@ impl serde::Serialize for Channel {
 
         let data = SerdeChannelHelper {
             name,
-            key: self.key.clone(),
+            key: self.key,
             channel_hash,
         };
         data.serialize(serializer)
@@ -127,7 +134,7 @@ impl<'de> serde::Deserialize<'de> for Channel {
             Ok(Channel {
                 name: data.name,
                 key: data.key,
-                channel_hash: channel_hash,
+                channel_hash,
             })
         } else if let Some(name) = data.name {
             Ok(Channel::new_with_name(&name, data.key))
@@ -150,6 +157,7 @@ impl fmt::Display for Channel {
 }
 
 impl Channel {
+    /// Derive the hash from the channel name and key.
     pub fn new_with_name(name: &str, key: Key) -> Self {
         let chan_no = Self::generate_hash(name, key.as_bytes()) as u32;
 
@@ -160,6 +168,7 @@ impl Channel {
         }
     }
 
+    /// Use an explicit hash for a channel with no known name.
     pub fn new(channel_hash: ChannelHash, key: Key) -> Self {
         Self {
             name: None,

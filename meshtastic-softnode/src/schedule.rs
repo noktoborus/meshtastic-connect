@@ -40,10 +40,10 @@ impl Schedule {
 
     pub fn pop_if_completed(&mut self) -> Option<(Instant, (usize, usize))> {
         let now = Instant::now();
-        if let Some((event_time, _)) = self.items.front() {
-            if *event_time <= now {
-                return self.items.pop_front();
-            }
+        if let Some((event_time, _)) = self.items.front()
+            && *event_time <= now
+        {
+            return self.items.pop_front();
         }
         None
     }

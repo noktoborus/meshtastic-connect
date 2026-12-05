@@ -1,25 +1,31 @@
+//! Softnode application state and views.
+
 pub mod byte_node_id;
 pub mod data;
 mod journal;
+mod journal_data;
 mod map;
 mod node_filter;
+mod panels;
 mod radio_telemetry;
 pub mod settings;
 mod telemetry;
+mod telemetry_data;
 mod telemetry_formatter;
+use std::collections::HashMap;
 use std::collections::HashSet;
-use std::{collections::HashMap, f32, ops::ControlFlow, sync::Arc};
 pub mod color_generator;
 pub mod node_book;
 mod node_dump;
 pub mod radio_center;
 mod roster;
 mod time_format;
+mod transport;
 
 use chrono::{DateTime, Utc};
 use data::{JournalData, NodeInfo, StoredMeshPacket};
 use egui::RichText;
-use egui::mutex::Mutex;
+use futures::stream::FusedStream as _;
 use journal::JournalPanel;
 use map::MapPanel;
 use meshtastic_connect::keyring::channel::{Channel, ChannelHash};
@@ -37,53 +43,27 @@ use crate::app::radio_center::assume_position;
 use crate::app::roster::{Panel, Roster};
 use crate::app::telemetry_formatter::TelemetryFormatter;
 
-#[derive(Clone, Copy)]
-pub enum DownloadState {
-    Idle,
-    WaitHeader,
-    // Unknown full size
-    Download,
-    // Known full size
-    DownloadWithSize(f32, usize),
-    Parse,
-    // Hold to next download action
-    Delay,
-}
-
-impl std::fmt::Display for DownloadState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Idle => write!(f, "Idle"),
-            Self::WaitHeader => write!(f, "Waiting headers"),
-            Self::Download => write!(f, "Downloading"),
-            Self::DownloadWithSize(done_percent, _) => {
-                write!(f, "Downloading {:.2}%", done_percent)
-            }
-            Self::Parse => write!(f, "Parsing"),
-            Self::Delay => write!(f, "Resting"),
-        }
-    }
-}
-
-impl Default for DownloadState {
-    fn default() -> Self {
-        DownloadState::Idle
-    }
-}
-
 #[derive(serde::Deserialize, serde::Serialize)]
+/// Client settings stored between runs.
 pub struct PersistentData {
+    /// The node and packet filters.
     pub node_filter: NodeFilter,
+    /// The display units for measurements.
     pub telemetry_formatter: TelemetryFormatter,
+    /// The last open view.
     pub active_panel: Panel,
+    /// The node list state.
     pub roster: Roster,
+    /// The journal view state.
     pub journal: JournalPanel,
+    /// The map view state.
     pub map: MapPanel,
+    /// The text view state.
     pub node_dump: NodeDump,
-    pub update_interval_secs: std::time::Duration,
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
+/// A channel identified by its name or hash.
 pub enum ChannelPublicy {
     /// Known channel, stored in the keyring
     Famous(Channel),
@@ -92,6 +72,7 @@ pub enum ChannelPublicy {
 }
 
 #[derive(Debug, Default)]
+/// Packet and participant counts for a channel.
 pub struct ChannelStats {
     encrypted: usize,
     decrypted: usize,
@@ -100,27 +81,34 @@ pub struct ChannelStats {
     participants: HashSet<NodeId>,
 }
 
+/// The Softnode desktop and web client.
 pub struct SoftNodeApp {
     journal: Vec<JournalData>,
     nodes: HashMap<NodeId, NodeInfo>,
     last_sync_point: Option<u64>,
+    journal_source: String,
 
     map_context: MapContext,
 
     /// Channel statistics, indexed by channel hash
     channel_stats: HashMap<ChannelPublicy, ChannelStats>,
 
-    // Keyring data. Similar to persistent,
-    // but saved separately, to avoid keyring drop
-    // when persistent structure is updated
+    /// Stored separately so layout changes do not discard saved keys.
     keyring: Keyring,
-    // GNSS fixes. Persistent as keyring data
+    /// Stored separately so layout changes do not discard saved annotations.
     nodebook: NodeBook,
-    // Persistent data
     persistent: PersistentData,
-    bootstrap_done: bool,
-    download_state: Arc<Mutex<DownloadState>>,
-    download_data: Arc<Mutex<Vec<StoredMeshPacket>>>,
+    link: Option<transport::Link>,
+    status: String,
+    rtc_seed: String,
+    rtc_server: String,
+    rtc_offer: String,
+    rtc_answer: String,
+    rtc_pending: Option<futures::channel::oneshot::Sender<String>>,
+    #[cfg(unix)]
+    socket: String,
+    #[cfg(unix)]
+    send_text: meshtastic_connect::softnode::SendText,
 }
 
 impl Default for PersistentData {
@@ -133,7 +121,6 @@ impl Default for PersistentData {
             roster: Default::default(),
             map: Default::default(),
             node_dump: NodeDump::new(),
-            update_interval_secs: std::time::Duration::from_secs(5),
         }
     }
 }
@@ -141,16 +128,8 @@ impl Default for PersistentData {
 impl PersistentData {
     /// Called once before the first frame.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // This is also where you can customize the look and feel of egui using
-        // `cc.egui_ctx.set_visuals` and `cc.egui_ctx.set_fonts`.
-
-        // Load previous app state (if any).
-        // Note that you must enable the `persistence` feature for this to work.
         if let Some(storage) = cc.storage {
-            match eframe::get_value(storage, eframe::APP_KEY) {
-                Some(value) => value,
-                None => Default::default(),
-            }
+            eframe::get_value(storage, eframe::APP_KEY).unwrap_or_default()
         } else {
             Default::default()
         }
@@ -174,262 +153,109 @@ fn default_keyring() -> Keyring {
         "LongModerate",
         "LongSlow",
     ] {
-        keyring
-            .add_channel_with_name(channel_name.into(), "AQ==".try_into().unwrap())
-            .unwrap();
+        keyring.add_channel_with_name(channel_name, "AQ==".try_into().unwrap());
     }
 
     keyring
 }
 
 impl SoftNodeApp {
+    /// Create the client and load its saved settings from storage.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let keyring = cc
             .storage
-            .map(|storage| eframe::get_value(storage, PERSISTENT_KEYRING_KEY))
-            .flatten()
-            .unwrap_or_else(|| default_keyring());
+            .and_then(|storage| eframe::get_value(storage, PERSISTENT_KEYRING_KEY))
+            .unwrap_or_else(default_keyring);
 
         let nodebook = cc
             .storage
-            .map(|storage| eframe::get_value(storage, PERSISTENT_NODEBOOK_KEY))
-            .flatten()
-            .unwrap_or_else(|| Default::default());
+            .and_then(|storage| eframe::get_value(storage, PERSISTENT_NODEBOOK_KEY))
+            .unwrap_or_default();
 
         let persistent = PersistentData::new(cc);
-        let download_state: Arc<Mutex<DownloadState>> = Default::default();
-        let download_data: Arc<Mutex<Vec<StoredMeshPacket>>> = Default::default();
-        go_download(
-            persistent.update_interval_secs,
-            Default::default(),
-            download_state.clone(),
-            download_data.clone(),
-            cc.egui_ctx.clone(),
-        );
         Self {
             journal: Default::default(),
             nodes: Default::default(),
             last_sync_point: Default::default(),
+            journal_source: String::new(),
             map_context: MapContext::new(cc.egui_ctx.clone()),
-            download_state,
-            download_data,
+            link: None,
+            status: String::new(),
+            rtc_seed: String::new(),
+            rtc_server: String::new(),
+            rtc_offer: String::new(),
+            rtc_answer: String::new(),
+            rtc_pending: None,
+            #[cfg(unix)]
+            socket: "/run/softnode/softnode.sock".into(),
+            #[cfg(unix)]
+            send_text: Default::default(),
             keyring,
             nodebook,
             persistent,
-            bootstrap_done: false,
             channel_stats: Default::default(),
         }
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn run_after(delay: std::time::Duration, f: impl FnOnce() + Send + 'static) {
-    std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        f();
-    });
-}
-
-#[cfg(target_arch = "wasm32")]
-fn run_after(delay: std::time::Duration, f: impl FnOnce() + Send + 'static) {
-    wasm_bindgen_futures::spawn_local(async move {
-        let _ = wasmtimer::tokio::sleep(delay).await;
-        f();
-    });
-}
-
-fn go_download(
-    delay_if_no_data: std::time::Duration,
-    last_sync_point: Option<u64>,
-    state: Arc<Mutex<DownloadState>>,
-    data: Arc<Mutex<Vec<StoredMeshPacket>>>,
-    egui_ctx: egui::Context,
-) {
-    *state.lock() = DownloadState::WaitHeader;
-    let api_url = format!("{}{}", env!("SOFTNODE_API_URL_BASE"), "/sync");
-    let request = if let Some(sync_point) = last_sync_point {
-        ehttp::Request::get(format!("{}?start={}", api_url, sync_point))
-    } else {
-        ehttp::Request::get(&api_url)
-    };
-
-    let inner_state = state.clone();
-    let body = Arc::new(Mutex::new(Vec::new()));
-    let inner_body = body.clone();
-    log::info!("Fetching data: {} ...", api_url);
-    ehttp::streaming::fetch(
-        request,
-        Box::new(move |part| {
-            let part = match part {
-                Err(err) => {
-                    log::error!("Fetching error: {}", err);
-                    *state.lock() = DownloadState::Delay;
-                    let state = state.clone();
-                    let egui_ctx = egui_ctx.clone();
-                    run_after(delay_if_no_data, move || {
-                        *state.lock() = DownloadState::Idle;
-                        egui_ctx.request_repaint();
-                    });
-                    return ControlFlow::Break(());
-                }
-                Ok(part) => part,
-            };
-
-            match part {
-                ehttp::streaming::Part::Response(response) => match response.status {
-                    200 => {
-                        match response
-                            .headers
-                            .get("Content-Length")
-                            .ok_or_else(|| "No Content-Length".to_string())
-                            .map(|v| {
-                                v.parse::<usize>()
-                                    .map_err(|e| format!("Content-Length parse problem: {e}"))
-                            })
-                            .flatten()
-                        {
-                            Ok(length) => {
-                                *inner_state.lock() = DownloadState::DownloadWithSize(0.0, length);
-                                log::info!("Fetching length: len={}", length);
-                            }
-                            Err(e) => {
-                                *inner_state.lock() = DownloadState::Download;
-                                log::error!(
-                                    "Fetching length error: {}, continue download without length",
-                                    e
-                                )
-                            }
-                        }
-                        ControlFlow::Continue(())
-                    }
-                    _ => {
-                        log::error!(
-                            "Fetching error: status code={}: {}",
-                            response.status,
-                            response.status_text
-                        );
-                        *state.lock() = DownloadState::Idle;
-                        egui_ctx.request_repaint();
-                        ControlFlow::Break(())
-                    }
-                },
-                ehttp::streaming::Part::Chunk(chunk) => {
-                    let mut body = inner_body.lock();
-                    if !chunk.is_empty() {
-                        body.extend_from_slice(&chunk);
-
-                        let next_state = match *inner_state.lock() {
-                            DownloadState::Idle
-                            | DownloadState::WaitHeader
-                            | DownloadState::Download => DownloadState::Download,
-                            DownloadState::DownloadWithSize(_, full_size) => {
-                                DownloadState::DownloadWithSize(
-                                    body.len() as f32 / full_size as f32 * 100.0,
-                                    full_size,
-                                )
-                            }
-                            DownloadState::Delay | DownloadState::Parse => unreachable!(),
-                        };
-                        *inner_state.lock() = next_state;
-                        ControlFlow::Continue(())
-                    } else {
-                        if body.len() != 0 {
-                            *inner_state.lock() = DownloadState::Parse;
-                            match serde_json::from_slice::<Vec<StoredMeshPacket>>(body.as_slice()) {
-                                Ok(mut new_data) => {
-                                    log::info!("Fetched {} packets", new_data.len());
-                                    if new_data.is_empty() {
-                                        *state.lock() = DownloadState::Delay;
-                                        let state = state.clone();
-                                        let egui_ctx = egui_ctx.clone();
-                                        run_after(delay_if_no_data, move || {
-                                            *state.lock() = DownloadState::Idle;
-                                            egui_ctx.request_repaint();
-                                        });
-                                    } else {
-                                        data.lock().append(&mut new_data);
-                                        *state.lock() = DownloadState::Idle;
-                                        egui_ctx.request_repaint();
-                                    }
-                                }
-                                Err(e) => {
-                                    log::error!("Fetching json error: {}", e);
-                                    *inner_state.lock() = DownloadState::Delay;
-                                    let state = state.clone();
-                                    let egui_ctx = egui_ctx.clone();
-                                    run_after(delay_if_no_data, move || {
-                                        *state.lock() = DownloadState::Idle;
-                                        egui_ctx.request_repaint();
-                                    });
-                                }
-                            }
-                        } else {
-                            *inner_state.lock() = DownloadState::Delay;
-                            let state = state.clone();
-                            let egui_ctx = egui_ctx.clone();
-                            run_after(delay_if_no_data, move || {
-                                *state.lock() = DownloadState::Idle;
-                                egui_ctx.request_repaint();
-                            });
-                        }
-                        ControlFlow::Break(())
-                    }
-                }
-            }
-        }),
-    );
-}
-
 fn is_node_info(stored_mesh_packet: &StoredMeshPacket) -> bool {
-    if let Some(DataVariant::Decrypted(_, ref data)) = stored_mesh_packet.data {
-        if data.portnum() == meshtastic_connect::meshtastic::PortNum::NodeinfoApp {
-            return true;
-        }
+    if let Some(DataVariant::Decrypted(_, ref data)) = stored_mesh_packet.data
+        && data.portnum() == meshtastic_connect::meshtastic::PortNum::NodeinfoApp
+    {
+        return true;
     }
     false
 }
 
-// Find compromised public keys if stored_mesh_packet contains NodeInfo
+/// Look for nodes that advertise the same public key.
 fn find_compromised_pkeys(node_id: NodeId, nodes: &mut HashMap<NodeId, NodeInfo>) {
     let mut compromised = false;
     if let Some(PublicKey::Key(pkey)) = nodes
         .get(&node_id)
-        .map(|v| v.extended_info_history.last().map(|v| v.pkey.clone()))
-        .flatten()
+        .and_then(|v| v.extended_info_history.last().map(|v| v.pkey.clone()))
     {
         for other_node_info in nodes.values_mut() {
             if other_node_info.node_id == node_id {
                 continue;
             }
-            if let Some(other_extended) = other_node_info.extended_info_history.last_mut() {
-                if other_extended.pkey == PublicKey::Key(pkey)
-                    || other_extended.pkey == PublicKey::Compromised(pkey)
-                {
-                    other_extended.pkey = PublicKey::Compromised(pkey);
-                    compromised = true;
-                }
+            if let Some(other_extended) = other_node_info.extended_info_history.last_mut()
+                && (other_extended.pkey == PublicKey::Key(pkey)
+                    || other_extended.pkey == PublicKey::Compromised(pkey))
+            {
+                other_extended.pkey = PublicKey::Compromised(pkey);
+                compromised = true;
             };
         }
     }
 
     if compromised {
         nodes.entry(node_id).and_modify(|node_info| {
-            if let Some(extended) = node_info.extended_info_history.last_mut() {
-                if let PublicKey::Key(pkey) = extended.pkey {
-                    extended.pkey = PublicKey::Compromised(pkey);
-                }
+            if let Some(extended) = node_info.extended_info_history.last_mut()
+                && let PublicKey::Key(pkey) = extended.pkey
+            {
+                extended.pkey = PublicKey::Compromised(pkey);
             }
         });
     }
 }
 
 impl SoftNodeApp {
-    fn update_data(&mut self, ctx: &egui::Context) -> bool {
-        let download_state = *self.download_state.lock();
-        if matches!(download_state, DownloadState::Delay)
-            || matches!(download_state, DownloadState::Idle)
-        {
-            let mut data: Vec<StoredMeshPacket> = self.download_data.lock().drain(..).collect();
+    fn update_data(&mut self, ctx: &egui::Context) {
+        let mut data = Vec::new();
+        if let Some(link) = &mut self.link {
+            for _ in 0..128 {
+                match link.events.try_recv() {
+                    Ok(transport::Event::Offer(offer)) => self.rtc_offer = offer,
+                    Ok(event) => transport::unpack(event, &mut data, &mut self.status),
+                    Err(_) => break,
+                }
+            }
+            if link.events.is_terminated() {
+                self.link = None;
+            }
+        }
+        if !data.is_empty() {
+            ctx.request_repaint();
             if let Some(last_record) = data.last() {
                 self.last_sync_point = Some(last_record.sequence_number);
             }
@@ -509,349 +335,115 @@ impl SoftNodeApp {
             for node_id in node_info_changed {
                 find_compromised_pkeys(node_id, &mut self.nodes);
             }
-
-            if matches!(download_state, DownloadState::Idle) {
-                go_download(
-                    self.persistent.update_interval_secs,
-                    self.last_sync_point,
-                    self.download_state.clone(),
-                    self.download_data.clone(),
-                    ctx.clone(),
-                );
-            }
         }
-
-        false
     }
 }
 
 impl SoftNodeApp {
-    fn update_central_panel(&mut self, ctx: &egui::Context) {
-        match &mut self.persistent.active_panel {
-            Panel::Journal => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    self.persistent
-                        .journal
-                        .ui(ui, &self.journal, &mut self.persistent.node_filter)
-                });
-            }
-            Panel::Telemetry(telemetry) => {
-                let fill_color = ctx.style().visuals.extreme_bg_color;
-                let frame = egui::Frame::default().fill(fill_color).inner_margin(0);
-                egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-                    let mut start_datetime = DateTime::<Utc>::MAX_UTC;
-                    let mut telemetry_list = Vec::new();
+    fn prepare_journal(&mut self, source: String) {
+        if self.journal_source != source {
+            self.last_sync_point = None;
+            self.journal.clear();
+            self.nodes.clear();
+            self.channel_stats.clear();
+            self.journal_source = source;
+        }
+    }
 
-                    for (telemetry_variant, enabled_for) in
-                        self.persistent.roster.telemetry_enabled_for.iter()
-                    {
-                        for node_id in enabled_for {
-                            if let Some(node_info) = self.nodes.get(node_id) {
-                                if let Some(telemetry_store) =
-                                    node_info.telemetry.get(telemetry_variant)
-                                {
-                                    if let Some(first) = telemetry_store.values.first() {
-                                        start_datetime = first.timestamp.min(start_datetime);
-                                        let title = if let Some(extended) =
-                                            node_info.extended_info_history.last()
-                                        {
-                                            format!(
-                                                "{}: {} {}",
-                                                telemetry_variant, node_id, extended.short_name
-                                            )
-                                        } else {
-                                            format!("{}: {}", telemetry_variant, node_id)
-                                        };
-                                        telemetry_list.push((
-                                            title,
-                                            *telemetry_variant,
-                                            telemetry_store,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if telemetry_list.len() != 0 {
-                        telemetry.ui(
-                            ui,
-                            start_datetime,
-                            telemetry_list,
-                            &self.persistent.telemetry_formatter,
-                        )
-                    } else {
-                        self.persistent.roster.show = true;
-                        ui.label("Select a telemetry on left panel to display");
-                    }
-                });
+    fn connection_ui(&mut self, ui: &mut egui::Ui) {
+        #[cfg(unix)]
+        {
+            ui.text_edit_singleline(&mut self.socket)
+                .accessible_name("Unix socket");
+            if ui.button("Connect to Unix socket").clicked() {
+                self.prepare_journal(format!("unix:{}", self.socket));
+                self.rtc_pending = None;
+                self.rtc_offer.clear();
+                self.rtc_answer.clear();
+                self.status = "Connecting".into();
+                self.link = Some(transport::connect_ipc(
+                    self.socket.clone(),
+                    self.last_sync_point.unwrap_or_default(),
+                    ui.ctx().clone(),
+                ));
             }
-            Panel::Settings(settings) => {
-                if settings.ui(
-                    ctx,
-                    &mut self.keyring,
-                    &mut self.persistent.telemetry_formatter,
-                    &self.channel_stats,
+            if let Some(link) = &mut self.link
+                && link.can_send
+            {
+                ui.text_edit_singleline(&mut self.send_text.connection)
+                    .accessible_name("Meshtastic connection");
+                ui.text_edit_singleline(&mut self.send_text.channel)
+                    .accessible_name("Meshtastic channel");
+                ui.text_edit_singleline(&mut self.send_text.text)
+                    .accessible_name("Message");
+                if ui.button("Send").clicked() {
+                    let request = meshtastic_connect::softnode::Request {
+                        operation: Some(
+                            meshtastic_connect::softnode::request::Operation::SendText(
+                                self.send_text.clone(),
+                            ),
+                        ),
+                    };
+                    if let Err(error) = link.requests.try_send(request) {
+                        self.status = error.to_string();
+                    }
+                }
+            }
+        }
+        ui.collapsing("WebRTC", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.rtc_seed).password(true))
+                .accessible_name("Client signing seed");
+            ui.text_edit_singleline(&mut self.rtc_server)
+                .accessible_name("Server public key");
+            if let Ok(identity) =
+                meshtastic_connect::softnode_signaling::Identity::from_seed(&self.rtc_seed)
+            {
+                ui.label(identity.public_key());
+            }
+            if ui.button("Create offer").clicked() {
+                let source = format!("webrtc:{}", self.rtc_server.trim());
+                let after = if self.journal_source == source {
+                    self.last_sync_point.unwrap_or_default()
+                } else {
+                    0
+                };
+                match transport::rtc::connect(
+                    &self.rtc_seed,
+                    self.rtc_server.trim().to_owned(),
+                    after,
+                    ui.ctx().clone(),
                 ) {
-                    self.last_sync_point = None;
-                    self.download_state = Default::default();
-                    self.download_data = Default::default();
-                    go_download(
-                        self.persistent.update_interval_secs,
-                        self.last_sync_point,
-                        self.download_state.clone(),
-                        self.download_data.clone(),
-                        ctx.clone(),
-                    );
-                    self.bootstrap_done = false;
-                    self.nodes.clear();
-                    self.journal.clear();
-                    self.persistent.active_panel = Panel::Journal;
-                    ctx.request_repaint();
-                }
-            }
-            Panel::Rssi(node_id, telemetry) => {
-                let mut start_datetime = DateTime::<Utc>::MAX_UTC;
-
-                if let Some(node_info) = &self.nodes.get(&node_id) {
-                    let mut max_rssi = f32::MIN;
-                    let mut rssi_per_gw: HashMap<Option<NodeId>, Vec<TelemetryValue>> =
-                        Default::default();
-
-                    for packet_info in &node_info.packet_statistics {
-                        start_datetime = packet_info.timestamp.min(start_datetime);
-                        if let Some(rx_info) = &packet_info.rx_info {
-                            max_rssi = max_rssi.max(rx_info.rx_rssi as f32);
-                            let rssi_telemetry = TelemetryValue {
-                                timestamp: packet_info.timestamp,
-                                value: rx_info.rx_rssi as f64,
-                            };
-
-                            rssi_per_gw
-                                .entry(packet_info.gateway)
-                                .or_insert(Default::default())
-                                .push(rssi_telemetry);
-                        }
+                    Ok((link, pending)) => {
+                        self.prepare_journal(source);
+                        self.link = Some(link);
+                        self.rtc_pending = Some(pending);
+                        self.rtc_offer.clear();
+                        self.rtc_answer.clear();
+                        self.status = "Preparing offer".into();
                     }
-
-                    let mut rssi_per_gw_sorted: Vec<_> = rssi_per_gw.iter().collect();
-                    rssi_per_gw_sorted.sort_by_key(|(k, _)| **k);
-
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let title =
-                            if let Some(extended_info) = node_info.extended_info_history.last() {
-                                format!(
-                                    "{} {}\nRSSI per gateways",
-                                    node_id, extended_info.short_name
-                                )
-                            } else {
-                                format!("{}\nRSSI per gateways", node_id)
-                            };
-                        if rssi_per_gw_sorted.len() != 0 {
-                            telemetry.ui(
-                                ui,
-                                &self.nodes,
-                                start_datetime,
-                                rssi_per_gw_sorted,
-                                None,
-                                Some(title),
-                                false,
-                                Some(max_rssi),
-                            )
-                        } else {
-                            ui.label("No data");
-                        }
-                    });
+                    Err(error) => self.status = error.to_string(),
                 }
             }
-            Panel::Hops(node_id, telemetry) => {
-                let mut start_datetime = DateTime::<Utc>::MAX_UTC;
-
-                if let Some(node_info) = &self.nodes.get(&node_id) {
-                    let mut hops_per_gw: HashMap<Option<NodeId>, Vec<TelemetryValue>> =
-                        Default::default();
-                    let mut dup_packets: HashMap<(Option<NodeId>, u32), Vec<TelemetryValue>> =
-                        Default::default();
-
-                    for packet_info in &node_info.packet_statistics {
-                        start_datetime = packet_info.timestamp.min(start_datetime);
-                        let distance = packet_info
-                            .hop_distance
-                            .map(|v| v as f64)
-                            .unwrap_or(-(packet_info.hop_limit as f64));
-
-                        let hop_telemetry = TelemetryValue {
-                            timestamp: packet_info.timestamp,
-                            value: distance,
-                        };
-
-                        dup_packets
-                            .entry((packet_info.gateway, packet_info.packet_id))
-                            .or_default()
-                            .push(hop_telemetry.clone());
-
-                        hops_per_gw
-                            .entry(packet_info.gateway)
-                            .or_default()
-                            .push(hop_telemetry);
-                    }
-
-                    let mut hops_per_gw_sorted: Vec<_> = hops_per_gw.iter().collect();
-                    hops_per_gw_sorted.sort_by_key(|(k, _)| **k);
-
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let title =
-                            if let Some(extended_info) = node_info.extended_info_history.last() {
-                                format!(
-                                    "{} {}\nHops away/hop limit per gateways",
-                                    node_id, extended_info.short_name
-                                )
-                            } else {
-                                format!("{}\nHops away/hop limit per gateways", node_id)
-                            };
-                        if hops_per_gw_sorted.len() != 0 {
-                            telemetry.ui(
-                                ui,
-                                &self.nodes,
-                                start_datetime,
-                                hops_per_gw_sorted,
-                                Some(dup_packets),
-                                Some(title),
-                                false,
-                                None,
-                            )
-                        } else {
-                            ui.label("No data");
-                        }
-                    });
+            if !self.rtc_offer.is_empty() {
+                if ui.button("Copy signed offer").clicked() {
+                    ui.ctx().copy_text(self.rtc_offer.clone());
+                }
+                ui.text_edit_multiline(&mut self.rtc_answer)
+                    .accessible_name("Signed server answer");
+                if ui.button("Apply answer").clicked()
+                    && let Some(pending) = self.rtc_pending.take()
+                    && pending.send(std::mem::take(&mut self.rtc_answer)).is_err()
+                {
+                    self.status = "Offer is no longer active".into();
                 }
             }
-            Panel::GatewayByRSSI(gateway_id, telemetry) => {
-                if let Some(gateway_info) = self.nodes.get(gateway_id) {
-                    let mut rssi_per_node: HashMap<Option<NodeId>, Vec<TelemetryValue>> =
-                        Default::default();
-                    let mut start_datetime = DateTime::<Utc>::MAX_UTC;
-                    let mut max_rssi = f32::MIN;
-
-                    for (node_id, gateway_infos) in &gateway_info.gateway_for {
-                        for gateway_info in gateway_infos {
-                            start_datetime = gateway_info.timestamp.min(start_datetime);
-                            let telemetry_value = TelemetryValue {
-                                timestamp: gateway_info.timestamp,
-                                value: gateway_info
-                                    .rx_info
-                                    .as_ref()
-                                    .map(|rx_info| {
-                                        max_rssi = max_rssi.max(rx_info.rx_rssi as f32);
-                                        rx_info.rx_rssi as f64
-                                    })
-                                    .unwrap_or(0.0),
-                            };
-                            rssi_per_node
-                                .entry(Some(*node_id))
-                                .or_default()
-                                .push(telemetry_value);
-                        }
-                    }
-
-                    let mut sorted: Vec<_> = rssi_per_node.iter().collect();
-                    sorted.sort_by_key(|(k, _)| *k);
-
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        if sorted.len() != 0 {
-                            telemetry.ui(
-                                ui,
-                                &self.nodes,
-                                start_datetime,
-                                sorted,
-                                None,
-                                Some(format!("{} RSSI", gateway_id)),
-                                false,
-                                Some(max_rssi),
-                            )
-                        } else {
-                            ui.label("No data");
-                        }
-                    });
-                }
-            }
-            Panel::Map => {
-                let frame = egui::Frame::default().inner_margin(0);
-                egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-                    self.persistent.map.ui(
-                        ui,
-                        &mut self.map_context,
-                        &mut self.persistent.node_filter,
-                        &self.nodes,
-                        &mut self.nodebook,
-                    )
-                });
-            }
-            Panel::GatewayByHops(gateway_id, telemetry) => {
-                if let Some(gateway_info) = self.nodes.get(gateway_id) {
-                    let mut start_datetime = DateTime::<Utc>::MAX_UTC;
-                    let mut hops_per_node: HashMap<Option<NodeId>, Vec<TelemetryValue>> =
-                        Default::default();
-                    let mut dup_packets: HashMap<(Option<NodeId>, u32), Vec<TelemetryValue>> =
-                        Default::default();
-
-                    for (node_id, gateway_infos) in &gateway_info.gateway_for {
-                        for gateway_info in gateway_infos {
-                            start_datetime = gateway_info.timestamp.min(start_datetime);
-                            let telemetry_value = TelemetryValue {
-                                timestamp: gateway_info.timestamp,
-                                value: if let Some(hop_distance) = gateway_info.hop_distance {
-                                    hop_distance as f64
-                                } else {
-                                    -(gateway_info.hop_limit as f64)
-                                },
-                            };
-
-                            dup_packets
-                                .entry((Some(*node_id), gateway_info.packet_id))
-                                .or_default()
-                                .push(telemetry_value.clone());
-
-                            hops_per_node
-                                .entry(Some(*node_id))
-                                .or_default()
-                                .push(telemetry_value);
-                        }
-                    }
-
-                    let mut sorted: Vec<_> = hops_per_node.iter().collect();
-                    sorted.sort_by_key(|(k, _)| *k);
-
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        if sorted.len() != 0 {
-                            telemetry.ui(
-                                ui,
-                                &self.nodes,
-                                start_datetime,
-                                sorted,
-                                Some(dup_packets),
-                                Some(format!("{} hops", gateway_id)),
-                                false,
-                                None,
-                            )
-                        } else {
-                            ui.label("No data");
-                        }
-                    });
-                }
-            }
-            Panel::NodeDump => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    self.persistent.node_dump.ui(
-                        ui,
-                        self.persistent
-                            .node_filter
-                            .seeker_for(&self.nodes, &self.nodebook),
-                        &self.nodebook,
-                    )
-                });
-            }
-        };
+        });
+        if self.link.is_some() && ui.button("Disconnect").clicked() {
+            self.link = None;
+            self.rtc_pending = None;
+            self.rtc_offer.clear();
+            self.status = "Disconnected".into();
+        }
     }
 }
 
@@ -866,17 +458,13 @@ impl eframe::App for SoftNodeApp {
         self.persistent.save(storage);
     }
 
-    /// Called each time the UI needs repainting, which may be many times per second.
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.update_data(ctx) {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.label("Updating...");
-            });
-            return;
-        }
-        egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
-            // The top panel is often a good place for a menu bar:
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_data(ctx);
+    }
 
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx().clone();
+        egui::Panel::top("top_panel").show(root_ui, |ui| {
             egui::Frame::new().inner_margin(5.0).show(ui, |ui| {
                 egui::ScrollArea::horizontal()
                     .auto_shrink(true)
@@ -884,6 +472,7 @@ impl eframe::App for SoftNodeApp {
                         ui.horizontal(|ui| {
                             if ui
                                 .selectable_label(self.persistent.roster.show, "🔍")
+                                .accessible_name("Nodes")
                                 .clicked()
                             {
                                 self.persistent.roster.show = !self.persistent.roster.show;
@@ -906,33 +495,33 @@ impl eframe::App for SoftNodeApp {
                                 Panel::GatewayByHops(node_id, _) => {
                                     format!("Income hops ({})", node_id)
                                 }
-                                Panel::NodeDump => format!("Text"),
+                                Panel::NodeDump => "Text".into(),
                             };
 
                             ui.menu_button(menu_text, |ui| {
                                 if ui.button("Journal").clicked() {
                                     self.persistent.active_panel = Panel::Journal;
                                     self.persistent.roster.show = false;
+                                    ui.close();
                                 }
 
                                 if ui.button("Telemetry").clicked() {
                                     self.persistent.active_panel = Panel::Telemetry(Telemetry {});
                                     self.persistent.roster.show = false;
+                                    ui.close();
                                 }
 
                                 if ui.button("Map").clicked() {
                                     self.persistent.active_panel = Panel::Map;
                                     self.persistent.roster.show = false;
+                                    ui.close();
                                 }
                             });
 
-                            let state = *self.download_state.lock();
-                            if !matches!(state, DownloadState::Delay) {
-                                ui.add(
-                                    egui::Label::new(format!("{}", state))
-                                        .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                            }
+                            ui.menu_button("Connection", |ui| {
+                                self.connection_ui(ui);
+                            });
+                            ui.label(&self.status);
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 if ui
@@ -940,6 +529,7 @@ impl eframe::App for SoftNodeApp {
                                         matches!(self.persistent.active_panel, Panel::Settings(_)),
                                         "⚙",
                                     )
+                                    .accessible_name("Settings")
                                     .clicked()
                                 {
                                     self.persistent.active_panel =
@@ -958,12 +548,10 @@ impl eframe::App for SoftNodeApp {
         let roster = &mut self.persistent.roster;
         let hide_on_action = ctx.content_rect().width() < 400.0;
 
-        // if ctx.content_rect().width() > 400.0 {
-
         if roster.show {
             let mut map_plugin = MapRosterPlugin::new(&mut self.persistent.map);
             let mut journal_plugin = JournalRosterPlugin::new(&mut self.persistent.journal);
-            egui::SidePanel::left("Roster").show(ctx, |ui| {
+            egui::Panel::left("Roster").show(root_ui, |ui| {
                 if let Some(next_panel) = roster.ui(
                     ui,
                     &self.persistent.telemetry_formatter,
@@ -977,31 +565,9 @@ impl eframe::App for SoftNodeApp {
                 }
             });
         }
-        self.update_central_panel(ctx);
-        // } else {
-        //     if list_panel.show {
-        //         let nodes_list = self.nodes.iter().map(|(_, v)| v).collect();
-        //         egui::CentralPanel::default().show(ctx, |ui| {
-        //             if let Some(next_panel) = list_panel.ui(
-        //                 ui,
-        //                 nodes_list,
-        //                 |ui, node_info| {
-        //                     self.persistent.map.panel_node_ui(
-        //                         ui,
-        //                         node_info,
-        //                         &mut self.map_context,
-        //                         &mut self.fix_gnss,
-        //                     )
-        //                 },
-        //                 None,
-        //                 panel_filter,
-        //             ) {
-        //                 self.persistent.active_panel = next_panel;
-        //             }
-        //         });
-        //     } else {
-        //         self.update_central_panel(ctx);
-        //     }
-        // }
+        self.update_central_panel(root_ui);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

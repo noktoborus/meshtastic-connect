@@ -1,3 +1,5 @@
+//! The monitor command line program.
+mod error;
 mod meshtastic_print;
 
 use clap::Parser;
@@ -31,10 +33,10 @@ use tokio::time::Instant;
 #[derive(clap::Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    // Path to config file
+    /// Path to config file
     #[arg(short, long, default_value_t = String::from("monitor.yaml"))]
     connection_file: String,
-    // Path to file with keys to decode Peers and Channels messages
+    /// Path to file with keys to decode Peers and Channels messages
     #[arg(short, long, default_value_t = String::from("keys.yaml"))]
     keys_file: String,
 }
@@ -86,10 +88,12 @@ impl Default for SerialConfig {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, Clone)]
 enum Mode {
-    TCP(TCPConfig),
+    #[serde(rename = "TCP")]
+    Tcp(TCPConfig),
     Serial(SerialConfig),
     Multicast(MulticastConfig),
-    MQTT(MQTTConfig),
+    #[serde(rename = "MQTT")]
+    Mqtt(MQTTConfig),
 }
 
 impl Default for Mode {
@@ -159,7 +163,7 @@ where
     T: DeserializeOwned,
 {
     println!("Try to read {}", path);
-    match File::open(&path) {
+    match File::open(path) {
         Ok(file) => {
             let reader = BufReader::new(file);
 
@@ -204,22 +208,20 @@ async fn main() {
     let mut keyring = Keyring::new();
 
     for channel in config.keys.channels {
-        keyring
-            .add_channel_with_name(channel.name.as_str(), channel.key)
-            .unwrap();
+        keyring.add_channel_with_name(channel.name.as_str(), channel.key);
     }
 
     for peer in config.keys.peers {
         if let Some(skey) = peer.private_key {
-            keyring.add_peer(peer.node_id, skey).unwrap();
+            keyring.add_peer(peer.node_id, skey);
         } else if let Some(pkey) = peer.public_key {
-            keyring.add_remote_peer(peer.node_id, pkey).unwrap();
+            keyring.add_remote_peer(peer.node_id, pkey);
         }
     }
 
     println!();
     match config.connection.mode {
-        Mode::MQTT(mqtt) => {
+        Mode::Mqtt(mqtt) => {
             println!(
                 "Connect to MQTT {} port {}: {:?}",
                 mqtt.server_addr, mqtt.server_port, mqtt.subscribe
@@ -254,7 +256,7 @@ async fn main() {
                 }
             }
         }
-        Mode::TCP(tcp) => {
+        Mode::Tcp(tcp) => {
             println!("Connect to TCP {}", tcp.connect_to);
 
             let connection = TcpBuilder::new(tcp.connect_to).connect().await.unwrap();
@@ -332,7 +334,6 @@ async fn connect_to_stream(
                 }
             stream_data = connection.next() => {
                 match  stream_data {
-                    // TODO: heartbeat
                     Some(stream_data) => match stream_data.unwrap() {
                         stream::StreamRecvData::FromRadio(packet_id, from_radio) => {
                             println!("> message id: {:x}", packet_id);

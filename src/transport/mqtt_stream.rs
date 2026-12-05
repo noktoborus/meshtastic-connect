@@ -1,3 +1,5 @@
+//! MQTT proxy transport through a radio stream.
+
 use std::{
     pin::Pin,
     task::{Context, Poll},
@@ -17,35 +19,37 @@ use super::{
 };
 
 #[derive(Debug)]
+/// Input read from a radio with MQTT proxy enabled.
 pub enum MqttStreamRecvData {
-    // MeshPacket from Radio
+    /// MeshPacket from Radio
     MeshPacket(PacketId, meshtastic::MeshPacket),
-    // MeshPacket from MQTT
+    /// MeshPacket from MQTT
     MQTTMeshPacket(PacketId, meshtastic::MeshPacket, ConnectionHint, NodeId),
-    // Any FromRadio message, except MeshPacket and MqttClientProxyMessage
+    /// Any FromRadio message, except MeshPacket and MqttClientProxyMessage
     FromRadio(PacketId, meshtastic::from_radio::PayloadVariant),
-    // Raw, journal or other unrecognized data
+    /// Raw, journal or other unrecognized data
     Unstructured(BytesMut),
 }
 
+/// Output sent to a radio with MQTT proxy enabled.
 pub enum MqttStreamSendData {
-    // MeshPacket to Radio for MQTT layer
+    /// MeshPacket to Radio for MQTT layer
     MeshPacket(ConnectionHint, meshtastic::MeshPacket),
-    // ToRadio message, for Stream layer
+    /// ToRadio message, for Stream layer
     ToRadio(to_radio::PayloadVariant),
-    // Raw bytes for Stream layer
+    /// Raw bytes for Stream layer
     BytesSequence(stream::BytesSequence),
 }
 
-// MQTT using Stream if MQTT Proxy enabled in node's configuration
+/// A radio stream that can carry proxied MQTT packets.
 pub struct MqttStream {
     stream: stream::Stream,
-    // Gateway ID to publish messages from
     gateway: NodeId,
     topic: Topic,
 }
 
 impl MqttStream {
+    /// Wrap a stream with the gateway ID and MQTT topic prefix.
     pub fn new(stream: stream::Stream, gateway: NodeId, topic: Topic) -> Self {
         Self {
             stream,
@@ -54,6 +58,7 @@ impl MqttStream {
         }
     }
 
+    /// Borrow the underlying radio stream.
     pub fn stream(&mut self) -> &mut stream::Stream {
         &mut self.stream
     }
@@ -79,7 +84,7 @@ impl futures::Sink<MqttStreamSendData> for MqttStream {
                     gateway_id: self.gateway.into(),
                 };
                 let mqtt_proxy = meshtastic::MqttClientProxyMessage {
-                    topic: topic.into(),
+                    topic,
                     retained: false,
                     payload_variant: Some(
                         meshtastic::mqtt_client_proxy_message::PayloadVariant::Data(
@@ -178,8 +183,7 @@ impl futures::Stream for MqttStream {
                                                 gateway,
                                             ))
                                         } else {
-                                            Err(std::io::Error::new(
-                                                std::io::ErrorKind::Other,
+                                            Err(std::io::Error::other(
                                                 format!(
                                                     "MQTT proxy ServiceEnvelope has no packet: {:?}",
                                                     service_envelope
@@ -189,8 +193,7 @@ impl futures::Stream for MqttStream {
                                     }
                                     meshtastic::mqtt_client_proxy_message::PayloadVariant::Text(
                                         text,
-                                    ) => Err(std::io::Error::new(
-                                        std::io::ErrorKind::Other,
+                                    ) => Err(std::io::Error::other(
                                         format!(
                                             "MQTT proxy message has text payload (unsupported): {:?}",
                                             text
@@ -198,13 +201,10 @@ impl futures::Stream for MqttStream {
                                     )),
                                 }
                                     } else {
-                                        Err(std::io::Error::new(
-                                            std::io::ErrorKind::Other,
-                                            format!(
-                                                "MQTT proxy message has no payload: {:?}",
-                                                mqtt_proxy_msg
-                                            ),
-                                        ))
+                                        Err(std::io::Error::other(format!(
+                                            "MQTT proxy message has no payload: {:?}",
+                                            mqtt_proxy_msg
+                                        )))
                                     }
                                 }
                                 _ => Ok(MqttStreamRecvData::FromRadio(packet_id, from_radio)),

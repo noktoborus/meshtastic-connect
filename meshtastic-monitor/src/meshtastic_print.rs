@@ -8,7 +8,7 @@ use meshtastic_connect::{
 };
 use prost::Message;
 
-async fn print_decoded(data: Data) -> Result<(), String> {
+async fn print_decoded(data: Data) -> crate::error::Result<()> {
     println!(
         "- {:?} paylen={} source={:#x} dest={:#x} want_response={}, reply_id={}, request_id={} emoji={:#x}",
         data.portnum(),
@@ -26,43 +26,78 @@ async fn print_decoded(data: Data) -> Result<(), String> {
         }
         meshtastic::PortNum::PositionApp => {
             let position =
-                meshtastic::Position::decode(data.payload.as_slice()).map_err(|e| e.to_string())?;
+                meshtastic::Position::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::error::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
             println!("{{ {} }}", position);
         }
         meshtastic::PortNum::NodeinfoApp => {
             let node_info =
-                meshtastic::User::decode(data.payload.as_slice()).map_err(|e| e.to_string())?;
+                meshtastic::User::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::error::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
             println!("{{ {} }}", node_info);
         }
         meshtastic::PortNum::TelemetryApp => {
-            let telemetry = meshtastic::Telemetry::decode(data.payload.as_slice())
-                .map_err(|e| e.to_string())?;
+            let telemetry =
+                meshtastic::Telemetry::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::error::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
             println!("- TelemetryApp {{ {} }}", telemetry);
         }
         meshtastic::PortNum::RangeTestApp => {
             println!("{{ {} }}", String::from_utf8_lossy(data.payload.as_slice()));
         }
         meshtastic::PortNum::StoreForwardApp => {
-            let sf = meshtastic::StoreAndForward::decode(data.payload.as_slice())
-                .map_err(|e| e.to_string())?;
+            let sf =
+                meshtastic::StoreAndForward::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::error::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
 
             println!("{{ {:?} }}", sf);
         }
         meshtastic::PortNum::NeighborinfoApp => {
-            let neighbor_info = meshtastic::NeighborInfo::decode(data.payload.as_slice())
-                .map_err(|e| e.to_string())?;
+            let neighbor_info =
+                meshtastic::NeighborInfo::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::error::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
 
             println!("{{ {} }}", neighbor_info);
         }
         meshtastic::PortNum::WaypointApp => {
             let waypoint =
-                meshtastic::Waypoint::decode(data.payload.as_slice()).map_err(|e| e.to_string())?;
+                meshtastic::Waypoint::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::error::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
 
             println!("{{ {:?} }}", waypoint);
         }
         meshtastic::PortNum::AdminApp => {
-            let admin = meshtastic::AdminMessage::decode(data.payload.as_slice())
-                .map_err(|e| e.to_string())?;
+            let admin =
+                meshtastic::AdminMessage::decode(data.payload.as_slice()).map_err(|source| {
+                    crate::error::Error::Payload {
+                        port: data.portnum(),
+                        source,
+                    }
+                })?;
 
             println!("{{ {} }}", admin);
         }
@@ -157,7 +192,7 @@ pub async fn print_service_envelope(packet: Bytes, channel_list: &Keyring) {
                 service.channel_id, service.gateway_id
             );
         }
-        println!("");
+        println!();
     }
 }
 

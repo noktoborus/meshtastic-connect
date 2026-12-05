@@ -1,3 +1,5 @@
+//! Keys and cipher selection for Meshtastic packets.
+
 pub mod channel;
 pub mod cryptor;
 pub mod key;
@@ -37,6 +39,7 @@ where
 }
 
 #[derive(Default, Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+/// A set of channel keys and peer keys.
 pub struct Keyring {
     #[serde(rename = "Channels")]
     channels: Vec<Channel>,
@@ -49,75 +52,70 @@ pub struct Keyring {
 }
 
 impl Keyring {
+    /// Create an empty keyring.
     pub fn new() -> Self {
         Default::default()
     }
 
-    pub fn add_channel_with_name(&mut self, name: &str, key: Key) -> Result<(), String> {
+    /// Store a channel and derive its hash from its name and key.
+    pub fn add_channel_with_name(&mut self, name: &str, key: Key) {
         let channel = Channel::new_with_name(name, key);
         self.channels.push(channel);
-        Ok(())
     }
 
-    pub fn add_channel(&mut self, channel_hash: ChannelHash, key: Key) -> Result<(), String> {
+    /// Store a channel with a known hash.
+    pub fn add_channel(&mut self, channel_hash: ChannelHash, key: Key) {
         let channel = Channel::new(channel_hash, key);
         self.channels.push(channel);
-        Ok(())
     }
 
-    pub fn add_peer(&mut self, node_id: NodeId, secret_key: K256) -> Result<(), String> {
-        let peer = Peer::new(node_id, secret_key)?;
+    /// Store a local peer and derive its public key.
+    pub fn add_peer(&mut self, node_id: NodeId, secret_key: K256) {
+        let peer = Peer::new(node_id, secret_key);
         self.peers.entry(node_id).or_insert(peer);
-        Ok(())
     }
 
-    pub fn add_remote_peer(&mut self, node_id: NodeId, public_key: K256) -> Result<(), String> {
-        let peer = Peer::new_remote_peer(node_id, public_key)?;
+    /// Store a remote peer with only its public key.
+    pub fn add_remote_peer(&mut self, node_id: NodeId, public_key: K256) {
+        let peer = Peer::new_remote_peer(node_id, public_key);
         self.peers.entry(node_id).or_insert(peer);
-        Ok(())
     }
 
-    // Get cryptographic API for channel name
-    // Returns a tuple containing the cryptographic API and the channel's hash
+    /// Find the cipher and hash for a named channel.
     pub fn cryptor_for_channel_name(
         &self,
         from: NodeId,
         channel_name: &String,
     ) -> Option<(Cryptor, ChannelHash)> {
-        if let Some(channel) = self.channels.iter().find(|chan| {
-            chan.name
-                .as_deref()
-                .map(|v| v == channel_name)
-                .unwrap_or(false)
-        }) {
-            Some((
-                Cryptor::Symmetric(
-                    channel.name.clone().unwrap_or_else(|| unreachable!()),
-                    Symmetric {
-                        from,
-                        key: channel.key.clone(),
-                    },
-                ),
-                channel.channel_hash,
-            ))
-        } else {
-            None
-        }
+        self.channels
+            .iter()
+            .find(|chan| {
+                chan.name
+                    .as_deref()
+                    .map(|v| v == channel_name)
+                    .unwrap_or(false)
+            })
+            .map(|channel| {
+                (
+                    Cryptor::Symmetric(
+                        channel.name.clone().unwrap_or_else(|| unreachable!()),
+                        Symmetric {
+                            from,
+                            key: channel.key,
+                        },
+                    ),
+                    channel.channel_hash,
+                )
+            })
     }
 
-    // Get cryptographic API for pair of nodes
+    /// Find a cipher for a remote sender and a local recipient.
     pub fn cryptor_for_pki(&self, from: NodeId, to: NodeId) -> Option<Cryptor> {
         if let (Some(remote_peer), Some(local_peer)) = (self.peers.get(&from), self.peers.get(&to))
         {
-            if let Some(private_key) = local_peer.private_key {
-                Some(Cryptor::PKI(PKI::new(
-                    from,
-                    remote_peer.public_key,
-                    private_key,
-                )))
-            } else {
-                None
-            }
+            local_peer.private_key.map(|private_key| {
+                Cryptor::PKI(PKI::new(from, remote_peer.public_key, private_key))
+            })
         } else {
             None
         }
@@ -132,29 +130,26 @@ impl Keyring {
             .find(|chan| chan.channel_hash == channel)
     }
 
-    // Get cryptographic API for channel from `MeshPacket::channel` field
+    /// Find a cipher for a sender and a channel hash.
     pub fn cryptor_for_channel(&self, from: NodeId, channel: ChannelHash) -> Option<Cryptor> {
-        if let Some(channel) = self
-            .channels
+        self.channels
             .iter()
             .find(|chan| chan.channel_hash == channel)
-        {
-            Some(Cryptor::Symmetric(
-                channel
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| channel.channel_hash.to_string()),
-                Symmetric {
-                    from,
-                    key: channel.key.clone(),
-                },
-            ))
-        } else {
-            None
-        }
+            .map(|channel| {
+                Cryptor::Symmetric(
+                    channel
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| channel.channel_hash.to_string()),
+                    Symmetric {
+                        from,
+                        key: channel.key,
+                    },
+                )
+            })
     }
 
-    // Get cryptographic API for `MeshPacket::channel` field
+    /// Find a cipher for the packet based on its address and channel.
     pub fn cryptor_for(&self, from: NodeId, to: NodeId, channel: ChannelHash) -> Option<Cryptor> {
         if channel == 0x0 {
             self.cryptor_for_pki(from, to)
@@ -172,27 +167,15 @@ mod tests {
     fn build_test_keyring() -> Keyring {
         let mut keyring = Keyring::new();
 
-        keyring
-            .add_channel_with_name("Channel1", Key::K128(Default::default()))
-            .unwrap();
-        keyring
-            .add_channel_with_name("Channel2", Key::K256(Default::default()))
-            .unwrap();
+        keyring.add_channel_with_name("Channel1", Key::K128(Default::default()));
+        keyring.add_channel_with_name("Channel2", Key::K256(Default::default()));
 
-        keyring
-            .add_channel(0x22.into(), Key::K256(Default::default()))
-            .unwrap();
+        keyring.add_channel(0x22.into(), Key::K256(Default::default()));
 
-        keyring
-            .add_channel(0x31.into(), Key::K256(Default::default()))
-            .unwrap();
+        keyring.add_channel(0x31.into(), Key::K256(Default::default()));
 
-        keyring
-            .add_peer(0xdeadbeef.into(), Default::default())
-            .unwrap();
-        keyring
-            .add_remote_peer(0xbbbbaaaa.into(), Default::default())
-            .unwrap();
+        keyring.add_peer(0xdeadbeef.into(), Default::default());
+        keyring.add_remote_peer(0xbbbbaaaa.into(), Default::default());
         keyring
     }
 

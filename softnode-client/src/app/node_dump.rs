@@ -30,8 +30,7 @@ impl NodeDump {
             let position = if self.show_position {
                 let (position, position_marker) = if let Some(fix_position) = nodebook
                     .node_get(&node_info.node_id)
-                    .map(|v| v.position)
-                    .flatten()
+                    .and_then(|v| v.position)
                 {
                     (fix_position, "!")
                 } else if let Some(assumed) = node_info.assumed_position {
@@ -48,7 +47,7 @@ impl NodeDump {
                     position.y()
                 )
             } else {
-                format!("")
+                String::new()
             };
 
             let public_key = if self.show_pkey {

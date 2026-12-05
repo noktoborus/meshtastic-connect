@@ -1,3 +1,5 @@
+//! UI for editing the client keyring.
+
 use crate::app::{
     ChannelPublicy, ChannelStats,
     telemetry_formatter::{BarometricUnit, TelemetryFormatter, TemperatureUnit},
@@ -7,14 +9,18 @@ use meshtastic_connect::keyring::{Keyring, key::Key, node_id::NodeId};
 use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
+/// The state of the keyring editor.
 pub struct Settings {
+    /// The YAML text being edited.
     pub keyring_edit: String,
+    /// The last error when saving the edited keyring.
     pub encoder_error: Option<String>,
 }
 
 const SPACE_SIZE: f32 = 13.0;
 
 impl Settings {
+    /// Create an editor from the current keyring.
     pub fn new(keyring: &Keyring) -> Self {
         Self {
             encoder_error: None,
@@ -22,16 +28,17 @@ impl Settings {
         }
     }
 
+    /// Draw the editor and apply any confirmed changes.
     pub fn ui(
         &mut self,
-        ctx: &egui::Context,
+        root_ui: &mut egui::Ui,
         keyring: &mut Keyring,
         telemetry_formatter: &mut TelemetryFormatter,
         channel_stats: &HashMap<ChannelPublicy, ChannelStats>,
     ) -> bool {
         let mut need_update = false;
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root_ui, |ui| {
             #[cfg(target_arch = "wasm32")]
             ui.label("Настройки хранятся локально в хранилище браузера");
             #[cfg(target_os = "windows")]
@@ -92,11 +99,11 @@ impl Settings {
 
                     static KEYRING_YAML: LazyLock<String> = LazyLock::new(|| {
                         let mut example_keyring = Keyring::new();
-                        example_keyring.add_channel_with_name("SecretChannel", Key::K256(Default::default())).unwrap();
-                        example_keyring.add_channel_with_name("AES-128_Channel", Key::K128(Default::default())).unwrap();
-                        example_keyring.add_channel(0x10.into(), Key::K128(Default::default())).unwrap();
-                        example_keyring.add_peer(NodeId::from(0xb00bb00b), Default::default()).unwrap();
-                        example_keyring.add_remote_peer(NodeId::from(0xdeadbeef), Default::default()).unwrap();
+                        example_keyring.add_channel_with_name("SecretChannel", Key::K256(Default::default()));
+                        example_keyring.add_channel_with_name("AES-128_Channel", Key::K128(Default::default()));
+                        example_keyring.add_channel(0x10.into(), Key::K128(Default::default()));
+                        example_keyring.add_peer(NodeId::from(0xb00bb00b), Default::default());
+                        example_keyring.add_remote_peer(NodeId::from(0xdeadbeef), Default::default());
                         match serde_yaml_ng::to_string(&example_keyring) {
                             Ok(yaml) => yaml,
                             Err(err) => format!("serialize error: {err}"),
@@ -144,13 +151,14 @@ impl Settings {
                 }
                 ui.add(
                     egui::TextEdit::multiline(&mut self.keyring_edit)
-                        .font(egui::TextStyle::Monospace) // for cursor height
+                        .font(egui::TextStyle::Monospace)
                         .code_editor()
                         .desired_rows(12)
                         .lock_focus(true)
                         .desired_width(f32::INFINITY)
                         .layouter(&mut layouter),
-                );
+                )
+                .accessible_name("Keyring YAML");
 
                 if let Some(error_text) = &self.encoder_error {
                     ui.label(error_text);

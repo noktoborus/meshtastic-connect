@@ -1,3 +1,5 @@
+//! TCP and serial streams to a radio.
+
 use std::{pin::Pin, task::Context};
 
 use futures::TryStreamExt;
@@ -12,11 +14,15 @@ pub mod codec;
 pub mod serial;
 pub mod tcp;
 
+/// An open connection to a radio.
 pub enum Stream {
+    /// A framed serial connection.
     Serial(Framed<SerialStream, codec::MeshtasticStreamCodec>),
+    /// A framed TCP connection.
     Tcp(Framed<TcpStream, codec::MeshtasticStreamCodec>),
 }
 
+/// The packet sequence ID on the stream.
 pub type PacketId = u32;
 
 impl futures::Sink<meshtastic::to_radio::PayloadVariant> for Stream {

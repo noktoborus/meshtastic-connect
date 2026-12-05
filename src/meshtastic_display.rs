@@ -1,3 +1,5 @@
+//! Display helpers for generated message types.
+
 use std::fmt;
 
 use base64::{Engine, engine::general_purpose};
@@ -74,7 +76,6 @@ impl fmt::Display for meshtastic::AirQualityMetrics {
         if let Some(v) = self.co2 {
             writeln!(f, "  🌬️ CO₂: {} ppm", v)?;
         }
-        // Отображение частиц
         if let Some(v) = self.particles_03um {
             writeln!(f, "  ⚛️ Частицы ≥0.3μm: {}", v)?;
         }
@@ -255,7 +256,7 @@ impl fmt::Display for meshtastic::Telemetry {
         if self.time == 0 {
             writeln!(f, "🕒 Время: неизвестно")?;
         } else {
-            let ts = self.time as i64 as i64;
+            let ts = self.time as i64;
 
             match Utc.timestamp_opt(ts, 0) {
                 chrono::offset::LocalResult::Single(dt) => {
@@ -280,24 +281,24 @@ impl fmt::Display for meshtastic::Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "  ")?;
 
-        if self.timestamp > 0 {
-            if let chrono::LocalResult::Single(ts) = Utc.timestamp_opt(self.timestamp as i64, 0) {
-                write!(
-                    f,
-                    "🕒 GPS Timestamp: {} ",
-                    ts.format("%Y-%m-%d %H:%M:%S UTC")
-                )?;
-            }
+        if self.timestamp > 0
+            && let chrono::LocalResult::Single(ts) = Utc.timestamp_opt(self.timestamp as i64, 0)
+        {
+            write!(
+                f,
+                "🕒 GPS Timestamp: {} ",
+                ts.format("%Y-%m-%d %H:%M:%S UTC")
+            )?;
         }
 
-        if self.time > 0 {
-            if let chrono::LocalResult::Single(dt) = Utc.timestamp_opt(self.time as i64, 0) {
-                write!(f, "⏰ System Time: {}", dt.format("%Y-%m-%d %H:%M:%S UTC"))?;
-            }
+        if self.time > 0
+            && let chrono::LocalResult::Single(dt) = Utc.timestamp_opt(self.time as i64, 0)
+        {
+            write!(f, "⏰ System Time: {}", dt.format("%Y-%m-%d %H:%M:%S UTC"))?;
         }
 
         if self.timestamp > 0 || self.time > 0 {
-            writeln!(f, "")?;
+            writeln!(f)?;
         }
 
         if let (Some(lat), Some(lon)) = (self.latitude_i, self.longitude_i) {
@@ -307,7 +308,7 @@ impl fmt::Display for meshtastic::Position {
         writeln!(f, " 🛰 Satellites in View: {}", self.sats_in_view)?;
 
         if let Some(alt) = self.altitude {
-            writeln!(f, "  🗻 Altitude (MSL): {} m", alt)?; // Don't mark as empty, even if 0
+            writeln!(f, "  🗻 Altitude (MSL): {} m", alt)?;
         }
         if let Some(hae) = self.altitude_hae {
             writeln!(f, "  🛰 Altitude (HAE): {} m", hae)?;
@@ -360,16 +361,16 @@ impl fmt::Display for meshtastic::Position {
             writeln!(f, "  🎯 GPS Accuracy: {} mm", self.gps_accuracy)?;
         }
 
-        if let Some(speed) = self.ground_speed {
-            if speed != 0 {
-                writeln!(f, "  🚀 Ground Speed: {:.2} m/s", speed as f64)?;
-            }
+        if let Some(speed) = self.ground_speed
+            && speed != 0
+        {
+            writeln!(f, "  🚀 Ground Speed: {:.2} m/s", speed as f64)?;
         }
 
-        if let Some(track) = self.ground_track {
-            if track != 0 {
-                writeln!(f, "  🧭 Ground Track: {:.2}°", track as f64 / 100.0)?;
-            }
+        if let Some(track) = self.ground_track
+            && track != 0
+        {
+            writeln!(f, "  🧭 Ground Track: {:.2}°", track as f64 / 100.0)?;
         }
 
         if self.fix_quality != 0 {
@@ -456,11 +457,11 @@ impl fmt::Display for meshtastic::NodeInfo {
         writeln!(f, "🧭 Node #{} [!{:x}]:", self.num, self.num)?;
 
         if let Some(user) = &self.user {
-            writeln!(f, "  {}", user)?; // assumes fmt::Display for User
+            writeln!(f, "  {}", user)?;
         }
 
         if let Some(position) = &self.position {
-            writeln!(f, "{}", position)?; // assumes fmt::Display for Position
+            writeln!(f, "{}", position)?;
         }
 
         writeln!(f, "  📶 SNR: {:.1} dB", self.snr)?;
@@ -471,7 +472,7 @@ impl fmt::Display for meshtastic::NodeInfo {
         }
 
         if let Some(dm) = &self.device_metrics {
-            writeln!(f, "{}", dm)?; // assumes fmt::Display for DeviceMetrics
+            writeln!(f, "{}", dm)?;
         }
 
         if self.channel != 0 {
@@ -553,7 +554,6 @@ impl fmt::Display for meshtastic::AdminMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "🛠 AdminMessage")?;
 
-        // session_passkey в base64
         if self.session_passkey.is_empty() {
             writeln!(f, "  Session Passkey: <none>")?;
         } else {
@@ -561,7 +561,6 @@ impl fmt::Display for meshtastic::AdminMessage {
             writeln!(f, "  Session Passkey: {}", b64)?;
         }
 
-        // payload_variant
         match &self.payload_variant {
             Some(variant) => {
                 writeln!(f, "  Payload Variant:")?;

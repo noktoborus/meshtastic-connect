@@ -2,7 +2,6 @@
 setlocal enabledelayedexpansion
 
 
-set SOFTNODE_API_URL_BASE=https://softnode.styxheim.ru/api/softnode
 cargo run -p softnode-client
 
 REM cargo build --all

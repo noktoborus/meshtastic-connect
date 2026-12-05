@@ -1,8 +1,10 @@
-// build.rs
+//! Regenerate the protobuf bindings when the schemas are present.
 use std::path::Path;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo::rerun-if-changed=protocol/softnode.proto");
+    prost_build::compile_protos(&["protocol/softnode.proto"], &["protocol"]).unwrap();
     let protobuf_dir = "./protobufs";
 
     let protos = [
@@ -14,7 +16,6 @@ fn main() {
         "meshtastic/clientonly.proto",
         "meshtastic/config.proto",
         "meshtastic/connection_status.proto",
-        //"meshtastic/deviceonly.proto",
         "meshtastic/device_ui.proto",
         "meshtastic/interdevice.proto",
         "meshtastic/localonly.proto",

@@ -40,7 +40,28 @@ impl Router {
         }
     }
 
-    // Send a mesh packet to all connections except the one specified by `from`
+    pub async fn send_on(
+        &self,
+        connection: &str,
+        channel: String,
+        mut packet: meshtastic_connect::meshtastic::MeshPacket,
+    ) -> std::io::Result<()> {
+        let target = self
+            .connections
+            .iter()
+            .find(|target| target.name == connection)
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "unknown connection")
+            })?;
+        apply_quirk_to_packet(&mut packet, &target.quirks.output);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            target.send.lock().await.send((channel, packet)).await
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    /// Send a packet and skip the given source connection.
     async fn send_mesh_except(
         &mut self,
         channel: Option<mqtt::ConnectionHint>,
@@ -48,10 +69,10 @@ impl Router {
         source_connection_id: Option<ConnectionId>,
     ) {
         for capsule in self.connections.iter_mut() {
-            if let Some(source_connection_id) = source_connection_id {
-                if capsule.id == source_connection_id {
-                    continue;
-                }
+            if let Some(source_connection_id) = source_connection_id
+                && capsule.id == source_connection_id
+            {
+                continue;
             }
             println!("> {:?} send: {:?}", capsule.name, mesh_packet);
             let mut mesh_packet = mesh_packet.clone();
@@ -83,7 +104,6 @@ struct ConnectionCapsule {
 
 pub struct ReceiveCapsule {
     pub source_connection_name: ConnectionName,
-    pub source_connection_id: ConnectionId,
     pub incoming: connection::Incoming,
 }
 
@@ -101,15 +121,13 @@ type InterruptSet = JoinSet<(ConnectionId, connection::Heartbeat)>;
 pub struct Router {
     connections: Vec<ConnectionCapsule>,
 
-    // Receiving set
     recv_set: RecvSet,
 
-    // Interrupting set
     interrupt_set: InterruptSet,
 }
 
 impl Router {
-    // Send to all connections
+    /// Send a packet to all connections.
     pub async fn send_mesh(
         &mut self,
         channel: Option<mqtt::ConnectionHint>,
@@ -118,16 +136,15 @@ impl Router {
         self.send_mesh_except(channel, &mesh_packet, None).await;
     }
 
-    // Try to receive from all connections and send to all, except received
+    /// Wait for a packet from any connection.
     pub async fn recv_mesh(&mut self) -> Result<ReceiveCapsule, std::io::Error> {
         loop {
             if self.interrupt_set.is_empty() {
                 if let Some(res) = self.recv_set.join_next().await {
                     return self.process_join_recv(res).await;
                 } else {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        format!("No connections available"),
+                    return Err(std::io::Error::other(
+                        "No connections available".to_string(),
                     ));
                 }
             } else {
@@ -140,9 +157,8 @@ impl Router {
                         return self.process_join_recv(res).await;
                         }
                         else {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::Other,
-                                format!("No connections available"),
+                            return Err(std::io::Error::other(
+                                "No connections available".to_string(),
                             ));
                         }
                     }
@@ -155,12 +171,7 @@ impl Router {
         &mut self,
         res: Result<(ConnectionId, connection::Heartbeat), tokio::task::JoinError>,
     ) -> Result<(), std::io::Error> {
-        let res = res.map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("interrupt join error: {}", e),
-            )
-        })?;
+        let res = res.map_err(|e| std::io::Error::other(format!("interrupt join error: {}", e)))?;
 
         let (capsule_id, interruptor) = res;
         let mut sender = self.connections[capsule_id].send.lock().await;
@@ -175,12 +186,7 @@ impl Router {
         &mut self,
         res: Result<RecvSetResult, tokio::task::JoinError>,
     ) -> Result<ReceiveCapsule, std::io::Error> {
-        let res = res.map_err(|e| {
-            std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("receiving join error: {}", e),
-            )
-        })?;
+        let res = res.map_err(|e| std::io::Error::other(format!("receiving join error: {}", e)))?;
 
         let (capsule_id, incoming, recv) = res;
         let capsule = &self.connections[capsule_id];
@@ -192,11 +198,10 @@ impl Router {
             apply_quirk_to_packet(mesh_packet, &capsule.quirks.input);
         }
 
-        return Ok(ReceiveCapsule {
+        Ok(ReceiveCapsule {
             source_connection_name: capsule.name.clone(),
-            source_connection_id: capsule.id,
             incoming,
-        });
+        })
     }
 }
 

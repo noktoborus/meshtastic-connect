@@ -42,15 +42,15 @@ pub(crate) struct PublishText {
 #[derive(Debug, PartialEq, Clone, Copy, Eq, Ord, PartialOrd)]
 pub(crate) struct Role(meshtastic::config::device_config::Role);
 
-impl Into<meshtastic::config::device_config::Role> for Role {
-    fn into(self) -> meshtastic::config::device_config::Role {
-        self.0
+impl From<Role> for meshtastic::config::device_config::Role {
+    fn from(val: Role) -> Self {
+        val.0
     }
 }
 
-impl Into<i32> for Role {
-    fn into(self) -> i32 {
-        self.0.into()
+impl From<Role> for i32 {
+    fn from(val: Role) -> Self {
+        val.0.into()
     }
 }
 
@@ -65,7 +65,7 @@ impl Serialize for Role {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.0.as_str_name())
+        serializer.serialize_str(self.0.as_str_name())
     }
 }
 
@@ -85,15 +85,15 @@ impl<'de> Deserialize<'de> for Role {
 #[derive(Debug, PartialEq, Clone, Copy, Eq, Ord, PartialOrd)]
 pub(crate) struct HardwareModel(meshtastic::HardwareModel);
 
-impl Into<meshtastic::HardwareModel> for HardwareModel {
-    fn into(self) -> meshtastic::HardwareModel {
-        self.0
+impl From<HardwareModel> for meshtastic::HardwareModel {
+    fn from(val: HardwareModel) -> Self {
+        val.0
     }
 }
 
-impl Into<i32> for HardwareModel {
-    fn into(self) -> i32 {
-        self.0.into()
+impl From<HardwareModel> for i32 {
+    fn from(val: HardwareModel) -> Self {
+        val.0.into()
     }
 }
 
@@ -108,7 +108,7 @@ impl Serialize for HardwareModel {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.0.as_str_name())
+        serializer.serialize_str(self.0.as_str_name())
     }
 }
 
@@ -194,7 +194,7 @@ impl Publishable for PublishNodeInfo {
         let node_id = if let Some(node_id) = self.force.node_id {
             node_id
         } else {
-            soft_node.node_id.into()
+            soft_node.node_id
         };
 
         let long_name = if let Some(ref long_name) = self.force.name {

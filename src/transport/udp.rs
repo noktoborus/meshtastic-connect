@@ -1,3 +1,5 @@
+//! UDP transport for Meshtastic packets.
+
 use std::{
     fmt,
     io::ErrorKind,
@@ -14,18 +16,25 @@ use tokio::{io::ReadBuf, net::UdpSocket};
 const UDP_PACKET_SIZE_MAX: u16 = 512;
 
 #[derive(Debug, Clone, Copy)]
+/// A local network interface for multicast.
 pub struct Interface {
+    /// The IP address of the interface.
     pub if_addr: IpAddr,
+    /// The system index of the interface.
     pub if_index: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
+/// A multicast group and the local interface used to join it.
 pub struct Multicast {
+    /// The multicast group address.
     pub address: IpAddr,
+    /// The interface on which to join the group.
     pub interface: Interface,
 }
 
 impl Interface {
+    /// Select the system default multicast interface.
     pub fn unspecified() -> Self {
         Self {
             if_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -35,9 +44,13 @@ impl Interface {
 }
 
 #[derive(Debug)]
+/// Settings for a UDP packet connection.
 pub struct UdpBuilder {
+    /// The local socket address.
     pub bind_address: SocketAddr,
+    /// The destination for outgoing packets.
     pub remote_address: SocketAddr,
+    /// The group to join, if any.
     pub join_multicast: Option<Multicast>,
 }
 
@@ -58,12 +71,14 @@ impl fmt::Display for UdpBuilder {
     }
 }
 
+/// A UDP socket that reads and writes mesh packets.
 pub struct Udp {
     socket: UdpSocket,
     remote_address: SocketAddr,
 }
 
 impl UdpBuilder {
+    /// Set the local address, remote address, and multicast group.
     pub fn new(
         bind_address: SocketAddr,
         remote_address: SocketAddr,
@@ -76,6 +91,7 @@ impl UdpBuilder {
         }
     }
 
+    /// Open and configure the UDP socket.
     pub async fn connect(&self) -> Result<Udp, std::io::Error> {
         let socket = UdpSocket::bind(&[self.bind_address][..]).await?;
         let sock_ref = SockRef::from(&socket);
@@ -115,8 +131,6 @@ impl UdpBuilder {
             }
         }
 
-        drop(sock_ref);
-
         Ok(Udp {
             socket,
             remote_address: self.remote_address,
@@ -135,7 +149,6 @@ impl futures::Sink<meshtastic::MeshPacket> for Udp {
         self: Pin<&mut Self>,
         mesh_packet: meshtastic::MeshPacket,
     ) -> Result<(), Self::Error> {
-        // this.socket.try_send_to(&mesh_packet, this.target)?;
         let buf = mesh_packet.encode_to_vec();
         let remote = self.remote_address;
         self.socket.try_send_to(&buf, remote)?;

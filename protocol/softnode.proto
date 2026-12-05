@@ -1,0 +1,57 @@
+syntax = "proto3";
+package softnode.v1;
+
+// A client request. A connection can subscribe once and send many messages.
+message Request {
+  oneof operation {
+    Subscribe subscribe = 1;
+    SendText send_text = 2;
+  }
+}
+
+// Resume after the last sequence received. Zero starts at the beginning.
+message Subscribe {
+  uint64 after_sequence = 1;
+}
+
+// Publish a text message to a configured channel through one connection.
+message SendText {
+  string connection = 1;
+  string channel = 2;
+  string text = 3;
+  optional uint32 destination = 4;
+}
+
+// A server reply or a journal update.
+message Reply {
+  oneof result {
+    PacketBatch packets = 1;
+    Sent sent = 2;
+    Rejected rejected = 3;
+  }
+}
+
+// Journal records in ascending sequence order.
+message PacketBatch {
+  repeated Packet packets = 1;
+}
+
+// The packet ID of an accepted send.
+message Sent {
+  uint32 packet_id = 1;
+}
+
+// A request rejected by the server.
+message Rejected {
+  string message = 1;
+}
+
+// A recorded packet. The payload is a Meshtastic MeshPacket in protobuf form.
+message Packet {
+  uint64 sequence = 1;
+  int64 stored_at_ms = 2;
+  bytes mesh_packet = 3;
+  optional uint32 gateway = 4;
+  string connection = 5;
+  optional string connection_hint = 6;
+}

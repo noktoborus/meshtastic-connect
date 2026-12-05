@@ -1,19 +1,20 @@
+//! AES encryption for shared channels.
+
 use crate::keyring::key::Key;
 use crate::keyring::node_id::NodeId;
-use aes::cipher::StreamCipherError;
 use aes::{Aes128, Aes256};
 use ctr::Ctr128BE;
+use ctr::cipher::StreamCipherError;
 use ctr::cipher::{KeyIvInit, StreamCipher};
-use zerocopy::IntoBytes;
 
 use super::{Decrypt, Encrypt};
 
-// Data to decrypt using symmetric AES
+/// A channel cipher with a sender-specific nonce.
 pub struct Symmetric {
-    // Part of nonce
+    /// The sender used to build the nonce.
     pub from: NodeId,
 
-    // Key of channel
+    /// The shared channel key.
     pub key: Key,
 }
 
@@ -36,25 +37,25 @@ fn crypt(
 
     match key {
         Key::K128(key) => Ctr128BE::<Aes128>::new(key.as_bytes().into(), &nonce.into())
-            .try_apply_keystream(buffer.as_mut_bytes()),
+            .try_apply_keystream(&mut buffer),
         Key::K256(key) => Ctr128BE::<Aes256>::new(key.as_bytes().into(), &nonce.into())
-            .try_apply_keystream(buffer.as_mut_bytes()),
+            .try_apply_keystream(&mut buffer),
         Key::KIndex(key) => Ctr128BE::<Aes128>::new(key.as_bytes().into(), &nonce.into())
-            .try_apply_keystream(buffer.as_mut_bytes()),
+            .try_apply_keystream(&mut buffer),
     }?;
     Ok(buffer)
 }
 
 impl Decrypt for Symmetric {
-    fn decrypt(&self, packet_id: u32, buffer: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn decrypt(&self, packet_id: u32, buffer: Vec<u8>) -> crate::Result<Vec<u8>> {
         crypt(&self.key, packet_id, self.from, buffer)
-            .map_err(|e| format!("Unable to decrypt: {:?}", e))
+            .map_err(|source| crate::Error::Keystream { source })
     }
 }
 
 impl Encrypt for Symmetric {
-    fn encrypt(&self, packet_id: u32, buffer: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn encrypt(&self, packet_id: u32, buffer: Vec<u8>) -> crate::Result<Vec<u8>> {
         crypt(&self.key, packet_id, self.from, buffer)
-            .map_err(|e| format!("Unable to encrypt: {:?}", e))
+            .map_err(|source| crate::Error::Keystream { source })
     }
 }

@@ -1,5 +1,6 @@
+use super::color_generator::ColorGenerator;
 use chrono::{DateTime, NaiveTime, Utc};
-use egui::{Color32, RichText, TextStyle, emath::OrderedFloat, epaint::Hsva};
+use egui::{Color32, RichText, TextStyle, emath::OrderedFloat};
 use egui_plot::{HLine, Line, PlotItem, Text};
 use meshtastic_connect::keyring::node_id::NodeId;
 use std::{collections::HashMap, time::Duration};
@@ -9,20 +10,7 @@ use crate::app::data::{NodeInfo, TelemetryValue};
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 pub struct RadioTelemetry {}
 
-#[derive(Default)]
-struct ColorGenerator {
-    next_auto_color_idx: usize,
-}
-
-impl ColorGenerator {
-    fn next_color(&mut self) -> Color32 {
-        let i = self.next_auto_color_idx;
-        self.next_auto_color_idx += 1;
-        let golden_ratio = (5.0_f32.sqrt() - 1.0) / 2.0; // 0.61803398875
-        let h = i as f32 * golden_ratio;
-        Hsva::new(h, 0.85, 0.5, 1.0).into() // TODO(emilk): OkLab or some other perspective color space
-    }
-}
+type LinkTelemetry = HashMap<(Option<NodeId>, u32), Vec<TelemetryValue>>;
 
 impl RadioTelemetry {
     fn base_datetime(&self, start_time: DateTime<Utc>) -> DateTime<Utc> {
@@ -37,9 +25,6 @@ impl RadioTelemetry {
     const MINS_PER_H: f64 = 60.0;
 
     fn x_grid(input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
-        // Note: this always fills all possible marks. For optimization, `input.bounds`
-        // could be used to decide when the low-interval grids (minutes) should be added.
-
         let mut marks = vec![];
 
         let (min, max) = input.bounds;
@@ -48,16 +33,12 @@ impl RadioTelemetry {
 
         for i in min..=max {
             let step_size = if i % Self::MINS_PER_DAY as usize == 0 {
-                // 1 day
                 Self::MINS_PER_DAY
             } else if i % Self::MINS_PER_H as usize == 0 {
-                // 1 hour
                 Self::MINS_PER_H
             } else if i % 5 == 0 {
-                // 5 minutes
                 5.0
             } else {
-                // skip grids below 5 minutes
                 continue;
             };
 
@@ -70,13 +51,17 @@ impl RadioTelemetry {
         marks
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The view draws both node and link series."
+    )]
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         nodes: &HashMap<NodeId, NodeInfo>,
         start_time: DateTime<Utc>,
         telemetry: Vec<(&Option<NodeId>, &Vec<TelemetryValue>)>,
-        link_telemetry: Option<HashMap<(Option<NodeId>, u32), Vec<TelemetryValue>>>,
+        link_telemetry: Option<LinkTelemetry>,
         title: Option<String>,
         draw_line: bool,
         stem_base: Option<f32>,
@@ -107,7 +92,17 @@ impl RadioTelemetry {
             .legend(legend)
             .custom_x_axes(x_axes)
             .x_grid_spacer(Self::x_grid)
-            .label_formatter(|a, b| lf.format(a, b));
+            .label_formatter(|hover| {
+                let (name, point) = match *hover {
+                    egui_plot::HoverPosition::NearDataPoint {
+                        plot_name,
+                        position,
+                        ..
+                    } => (plot_name, position),
+                    egui_plot::HoverPosition::Elsewhere { position } => ("", position),
+                };
+                Some(lf.format(name, &point))
+            });
         let sum_color = ui.style().visuals.text_color();
         let sum_background_color = ui.style().visuals.extreme_bg_color;
         let mut sum_values: HashMap<OrderedFloat<f64>, usize> = HashMap::new();
@@ -118,8 +113,7 @@ impl RadioTelemetry {
             if let Some(gateway_id) = gateway_id {
                 if let Some(gateway_extended_info) = nodes
                     .get(gateway_id)
-                    .map(|v| v.extended_info_history.last())
-                    .flatten()
+                    .and_then(|v| v.extended_info_history.last())
                 {
                     format!("{} {}", gateway_id, gateway_extended_info.short_name)
                 } else {
@@ -132,12 +126,10 @@ impl RadioTelemetry {
 
         legend_plot.show(ui, |plot_ui| {
             let mut colors: HashMap<Option<NodeId>, Color32> = Default::default();
-            // if let Some((title, node_telemetry)) = telemetry.first() {
             for (gateway_id, node_telemetry) in telemetry.iter() {
                 let points: Vec<[f64; 2]> = node_telemetry
                     .iter()
                     .map(|v| {
-                        // graph minimum unit is minute, so we divide by 60 to get minutes
                         let offset_x =
                             (v.timestamp.timestamp() - basetime.timestamp()) as f64 / 60.0;
                         if sum_start_offset == 0.0 {
@@ -272,7 +264,6 @@ impl TimeFormatter {
 
             format!("{}", datetime.format("%d/%m/%Y"))
         } else {
-            // Hours and minutes
             format!("{h}:{m:02}", h = hour(minutes), m = minute(minutes))
         }
     }

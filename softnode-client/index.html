@@ -1,13 +1,10 @@
 <!doctype html>
-<html>
-    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-    <meta
-        name="viewport"
-        content="width=device-width, initial-scale=1.0, user-scalable=no"
-    />
-
+<html lang="en">
     <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Softnode</title>
+        <link data-trunk rel="rust" data-initializer="loading.js">
 
         <style>
             /* Allow canvas to fill entire web page: */
@@ -18,6 +15,17 @@
                 padding: 0 !important;
                 height: 100%;
                 width: 100%;
+            }
+
+            #loading_text {
+                position: absolute;
+                inset: 0;
+                z-index: 1;
+                display: grid;
+                place-items: center;
+                margin: 0;
+                font: 1rem system-ui, sans-serif;
+                pointer-events: none;
             }
 
             /* Position canvas in center-top: */
@@ -35,6 +43,7 @@
     </head>
 
     <body>
+        <p id="loading_text" role="status">Loading Softnode…</p>
         <canvas id="the_canvas_id"></canvas>
     </body>
 </html>

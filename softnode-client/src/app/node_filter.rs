@@ -47,15 +47,15 @@ enum PublicKeyVariant {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, Hash)]
 enum PositionVariant {
-    // No fixed, assumed or network's position
+    /// No fixed, assumed or network's position
     None,
-    // Only one point
+    /// Only one point
     Point,
-    // Multiple points
+    /// Multiple points
     Track,
-    // Assumed position based on other nodes' positions
+    /// Assumed position based on other nodes' positions
     Assumed,
-    // Fixed position in nodebook
+    /// Fixed position in nodebook
     Fixed,
 }
 
@@ -102,7 +102,7 @@ impl StaticFilterVariant {
                     if device_telemetry.contains(variant) {
                         continue;
                     }
-                    if telemetry.values.len() > 0 {
+                    if !telemetry.values.is_empty() {
                         return true;
                     }
                 }
@@ -110,26 +110,25 @@ impl StaticFilterVariant {
             }
             StaticFilterVariant::Position(variant) => match variant {
                 PositionVariant::None => {
-                    return node_info.position.len() == 0
+                    return node_info.position.is_empty()
                         && node_info.assumed_position.is_none()
-                        && node_annotation.map_or(true, |a| a.position.is_none());
+                        && node_annotation.is_none_or(|a| a.position.is_none());
                 }
                 PositionVariant::Point => return node_info.position.len() == 1,
                 PositionVariant::Track => return node_info.position.len() > 1,
                 PositionVariant::Assumed => return node_info.assumed_position.is_some(),
                 PositionVariant::Fixed => {
-                    return node_annotation.map_or(false, |a| a.position.is_some());
+                    return node_annotation.is_some_and(|a| a.position.is_some());
                 }
             },
             StaticFilterVariant::BoundingBox => {
                 if let Some(bbox) = bbox {
-                    if let Some(position) =
-                        node_annotation.map(|a| a.position).flatten().or(node_info
-                            .assumed_position
-                            .or(node_info
-                                .position
-                                .last()
-                                .map(|v| lon_lat(v.longitude, v.latitude))))
+                    if let Some(position) = node_annotation.and_then(|a| a.position).or(node_info
+                        .assumed_position
+                        .or(node_info
+                            .position
+                            .last()
+                            .map(|v| lon_lat(v.longitude, v.latitude))))
                     {
                         let p1 = bbox[0];
                         let p2 = bbox[1];
@@ -150,7 +149,7 @@ impl StaticFilterVariant {
             }
             StaticFilterVariant::HasDeviceTelemetry => {
                 for (variant, telemetry) in node_info.telemetry.iter() {
-                    if device_telemetry.contains(variant) && telemetry.values.len() > 0 {
+                    if device_telemetry.contains(variant) && !telemetry.values.is_empty() {
                         return true;
                     }
                 }
@@ -164,14 +163,14 @@ impl StaticFilterVariant {
                 return false;
             }
             StaticFilterVariant::IsGateway => {
-                return node_info.gateway_for.len() != 0;
+                return !node_info.gateway_for.is_empty();
             }
             StaticFilterVariant::HasHealthTelemetry => {
                 for (variant, telemetry) in node_info.telemetry.iter() {
                     if !health_telemetry.contains(variant) {
                         continue;
                     }
-                    if telemetry.values.len() > 0 {
+                    if !telemetry.values.is_empty() {
                         return true;
                     }
                 }
@@ -208,7 +207,7 @@ impl StaticFilterVariant {
             }
         }
 
-        return false;
+        false
     }
 }
 
@@ -238,14 +237,13 @@ impl FilterVariant {
                 if *gateway_id == node_info.node_id {
                     return true;
                 }
-                if let Some(gateway_node_info) = nodes.get(gateway_id) {
-                    if let Some(gateway_infos) =
+                if let Some(gateway_node_info) = nodes.get(gateway_id)
+                    && let Some(gateway_infos) =
                         gateway_node_info.gateway_for.get(&node_info.node_id)
-                    {
-                        for gateway_info in gateway_infos {
-                            if let Some(hop_distance) = gateway_info.hop_distance {
-                                return hop_distance >= *min && hop_distance <= *max;
-                            }
+                {
+                    for gateway_info in gateway_infos {
+                        if let Some(hop_distance) = gateway_info.hop_distance {
+                            return hop_distance >= *min && hop_distance <= *max;
                         }
                     }
                 }
@@ -313,7 +311,7 @@ impl FilterVariant {
             }
         }
 
-        return false;
+        false
     }
 }
 
@@ -322,7 +320,6 @@ enum KnownNodesFilter {
     Unspecified,
     Known,
     Unknown,
-    // Favorite
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -331,7 +328,7 @@ pub struct NodeFilter {
     filter_parts: Vec<(FilterVariant, bool)>,
     static_filter: HashSet<StaticFilterVariant>,
     filter_origin: Option<String>,
-    // Bounding box for filtering nodes based on their positions
+    /// Bounding box for filtering nodes based on their positions
     bbox: Option<[walkers::Position; 2]>,
 }
 
@@ -428,10 +425,8 @@ impl NodeFilter {
             });
 
         for (filter_part, enabled) in &self.filter_parts {
-            if *enabled {
-                if !filter_part.matches(node_info, nodes, seen_window) {
-                    return false;
-                }
+            if *enabled && !filter_part.matches(node_info, nodes, seen_window) {
+                return false;
             }
         }
 
@@ -439,7 +434,7 @@ impl NodeFilter {
             let position_is_available = !self
                 .static_filter
                 .contains(&StaticFilterVariant::Position(PositionVariant::None));
-            let bbox = &position_is_available.then(|| self.bbox).flatten();
+            let bbox = &position_is_available.then_some(self.bbox).flatten();
             if !static_filter.matches(bbox, node_info, node_annotation, ignore_extended) {
                 return false;
             }
@@ -448,24 +443,23 @@ impl NodeFilter {
         true
     }
 
-    // Set new filter's string and parse to filter parts
+    /// Set new filter's string and parse to filter parts
     pub fn update_filter(&mut self, filter: &str) {
-        if let Some(ref origin) = self.filter_origin {
-            if origin == filter {
-                return;
-            }
+        if let Some(ref origin) = self.filter_origin
+            && origin == filter
+        {
+            return;
         }
         self.filter_origin = Some(filter.to_string());
         self.filter_parts.clear();
         for unparsed_part in filter.split_whitespace() {
-            if let Ok(base64_decoded) = general_purpose::STANDARD.decode(unparsed_part) {
-                if base64_decoded.len() == 32 || base64_decoded.len() == 16 {
-                    if let Ok(pkey) = Key::try_from(base64_decoded) {
-                        self.filter_parts
-                            .push((FilterVariant::PublicPkey(pkey), true));
-                        continue;
-                    }
-                }
+            if let Ok(base64_decoded) = general_purpose::STANDARD.decode(unparsed_part)
+                && (base64_decoded.len() == 32 || base64_decoded.len() == 16)
+                && let Ok(pkey) = Key::try_from(base64_decoded)
+            {
+                self.filter_parts
+                    .push((FilterVariant::PublicPkey(pkey), true));
+                continue;
             }
 
             if unparsed_part.starts_with("%")
@@ -543,7 +537,7 @@ impl NodeFilter {
                         .selectable_label(*enabled, format!("📡 !{}", byte_node_id))
                         .on_hover_text("NodeID's last byte"),
                     FilterVariant::Generic(origin_string, _normalized_string) => {
-                        ui.selectable_label(*enabled, format!("{}", origin_string))
+                        ui.selectable_label(*enabled, origin_string.to_string())
                     }
                     FilterVariant::HopDistance(node_id, distance_min, distance_max) => {
                         if distance_min == distance_max {
@@ -758,14 +752,13 @@ impl NodeFilter {
                 let enabled_index = filters_vary
                     .iter()
                     .enumerate()
-                    .map(|(index, (filter_or_not, _, _))| {
+                    .filter_map(|(index, (filter_or_not, _, _))| {
                         if let Some(filter) = filter_or_not {
-                            self.static_filter.contains(filter).then(|| Some(index))
+                            self.static_filter.contains(filter).then_some(Some(index))
                         } else {
                             None
                         }
                     })
-                    .flatten()
                     .flatten()
                     .last();
 
@@ -774,29 +767,25 @@ impl NodeFilter {
                         .selectable_label(true, filters_vary[enabled_index].1.clone())
                         .on_hover_text(filters_vary[enabled_index].2.as_str())
                         .clicked()
+                        && let Some(ref filter) = filters_vary[enabled_index].0
                     {
-                        if let Some(ref filter) = filters_vary[enabled_index].0 {
-                            self.static_filter.remove(&filter);
-                            if let Some(next_filter) = filters_vary
-                                .get(enabled_index + 1)
-                                .map(|v| v.0.clone())
-                                .flatten()
-                            {
-                                self.static_filter.insert(next_filter);
-                            }
+                        self.static_filter.remove(filter);
+                        if let Some(next_filter) = filters_vary
+                            .get(enabled_index + 1)
+                            .and_then(|v| v.0.clone())
+                        {
+                            self.static_filter.insert(next_filter);
                         }
                     }
                 } else {
-                    if let Some(filters) = filters_vary.windows(2).next() {
-                        if let Some(ref next_filter) = filters[1].0 {
-                            if ui
-                                .selectable_label(false, filters[0].1.clone())
-                                .on_hover_text(filters[0].2.as_str())
-                                .clicked()
-                            {
-                                self.static_filter.insert(next_filter.clone());
-                            }
-                        }
+                    if let Some(filters) = filters_vary.windows(2).next()
+                        && let Some(ref next_filter) = filters[1].0
+                        && ui
+                            .selectable_label(false, filters[0].1.clone())
+                            .on_hover_text(filters[0].2.as_str())
+                            .clicked()
+                    {
+                        self.static_filter.insert(next_filter.clone());
                     }
                 }
             }
@@ -841,7 +830,7 @@ impl NodeFilter {
         });
     }
 
-    // Get iterator &'a filterdes
+    /// Get iterator &'a filterdes
     pub fn seeker_for<'a>(
         &'a self,
         nodes: &'a HashMap<NodeId, NodeInfo>,
@@ -855,7 +844,7 @@ impl NodeFilter {
         }
     }
 
-    // Set bounding box for filtering nodes based on position
+    /// Set bounding box for filtering nodes based on position
     pub fn set_bbox(&mut self, bbox: [walkers::Position; 2]) {
         self.bbox = Some(bbox);
     }
@@ -863,9 +852,9 @@ impl NodeFilter {
 
 #[derive(Clone)]
 pub struct NodeSeeker<'a> {
-    // Direct access to NodeInfo by NodeId
+    /// Direct access to NodeInfo by NodeId
     pub nodes: &'a HashMap<NodeId, NodeInfo>,
-    // Direct access to NodeBook
+    /// Direct access to NodeBook
     pub nodebook: &'a NodeBook,
     iterator: Values<'a, NodeId, NodeInfo>,
     filter: &'a NodeFilter,

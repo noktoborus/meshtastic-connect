@@ -40,10 +40,9 @@ pub trait Plugin {
     fn node_is_dropped(&self, _node_info: &NodeInfo) -> bool {
         false
     }
-    fn panel_header_ui(self: &mut Self, ui: &mut egui::Ui, nodebook: &mut NodeBook)
-    -> PanelCommand;
+    fn panel_header_ui(&mut self, ui: &mut egui::Ui, nodebook: &mut NodeBook) -> PanelCommand;
     fn panel_node_ui(
-        self: &mut Self,
+        &mut self,
         ui: &mut egui::Ui,
         node_info: &NodeInfo,
         nodebook: &mut NodeBook,
@@ -64,16 +63,19 @@ pub struct Roster {
 pub enum PanelCommand {
     #[default]
     Nothing,
-    // HideRoster,
     NextPanel(Panel),
 }
 
 impl Roster {
-    pub fn ui<'a>(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The roster lets plugins use the app state during drawing."
+    )]
+    pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         telemetry_formatter: &TelemetryFormatter,
-        mut roster_plugins: Vec<&'a mut dyn Plugin>,
+        mut roster_plugins: Vec<&mut dyn Plugin>,
         node_filter: &mut NodeFilter,
         nodebook: &mut NodeBook,
         nodes: &HashMap<NodeId, NodeInfo>,
@@ -84,9 +86,10 @@ impl Roster {
                 .desired_width(f32::INFINITY)
                 .hint_text("Search node by id or name")
                 .show(ui);
-            if edit.response.changed() {
+            let response = edit.response.response.accessible_name("Filter nodes");
+            if response.changed() {
                 node_filter.update_filter(self.filter.as_str());
-            } else if !edit.response.has_focus() {
+            } else if !response.has_focus() {
                 self.filter = node_filter.to_string();
             }
         });
@@ -118,7 +121,7 @@ impl Roster {
             let mut filtered_nodes: Vec<(&NodeInfo, Selection)> = {
                 nodes
                     .values()
-                    .filter(|v| node_filter.matches(*v, &nodes, nodebook.node_get(&v.node_id)))
+                    .filter(|v| node_filter.matches(v, nodes, nodebook.node_get(&v.node_id)))
                     .map(|node_info| {
                         let mut selection = Selection::None;
                         for roster_plugin in roster_plugins.iter_mut() {
@@ -204,17 +207,21 @@ impl Roster {
         });
 
         if self.filter.is_empty() {
-            self.offset = scroll_area_output.state.offset;
+            self.offset = scroll_area_output.state.clamped_offset();
         }
         next_page
     }
 
-    fn node_ui<'a>(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A row displays the node and runs the active plugins."
+    )]
+    fn node_ui(
         &mut self,
         ui: &mut egui::Ui,
         nodebook: &mut NodeBook,
         node_info: &NodeInfo,
-        roster_plugins: &mut Vec<&'a mut dyn Plugin>,
+        roster_plugins: &mut Vec<&mut dyn Plugin>,
         telemetry_formatter: &TelemetryFormatter,
         selection: Selection,
         nodes: &HashMap<NodeId, NodeInfo>,
@@ -225,8 +232,7 @@ impl Roster {
             if let Some(label) = node_info
                 .packet_statistics
                 .last()
-                .map(|v| format_timediff(v.timestamp, current_datetime))
-                .flatten()
+                .and_then(|v| format_timediff(v.timestamp, current_datetime))
             {
                 ui.label(format!("🕒 {}", label)).on_hover_text("Last seen");
             }
@@ -244,7 +250,7 @@ impl Roster {
                         .copy_text(format!("{} {}", node_id_str, extended.short_name));
                 }
 
-                if extended.long_name.len() > 0 {
+                if !extended.long_name.is_empty() {
                     let long_name = RichText::new(extended.long_name.clone()).strong();
                     let label =
                         Button::selectable(false, long_name).wrap_mode(egui::TextWrapMode::Wrap);
@@ -288,12 +294,11 @@ impl Roster {
                     ui.label(RichText::new("🖹").color(Color32::LIGHT_BLUE))
                         .on_hover_text("Node is licensed radio:\nmeaning that node can not\nuse crypto to send messages");
                 }
-                if let Some(is_unmessagable) = extended.is_unmessagable {
-                    if is_unmessagable {
+                if let Some(is_unmessagable) = extended.is_unmessagable
+                    && is_unmessagable {
                         ui.label(RichText::new("🚫").color(Color32::LIGHT_RED))
                             .on_hover_text("Node is unmessagable (infrastructure)");
                     }
-                }
                 if node_id_str == extended.announced_node_id {
                     ui.selectable_label(false, RichText::new(node_id_str))
                         .on_hover_text(format!("Announced: {}", extended.announced_node_id))
@@ -370,9 +375,9 @@ impl Roster {
                                 let other_node = nodes.get(&neighbor.node_id);
 
                                 let (short_name, hover_text) = if let Some(extended_info) =
-                                    other_node.map(|v| v.extended_info_history.last()).flatten()
+                                    other_node.and_then(|v| v.extended_info_history.last())
                                 {
-                                    (format!("{}", extended_info.short_name),
+                                    (extended_info.short_name.to_string(),
                                     format!(
                                         "{}\n{}\nNeighbor Node Id\nclick to filter this node id",
                                         extended_info.short_name, extended_info.long_name
@@ -404,7 +409,7 @@ impl Roster {
                                     && let Some(neighbor_snr) = other_node
                                         .neighbor_info
                                         .as_ref()
-                                        .map(|(_datetime, infos)| infos.iter().find(|v| v.node_id == node_info.node_id)).flatten()
+                                        .and_then(|(_datetime, infos)| infos.iter().find(|v| v.node_id == node_info.node_id))
                                 {
                                     ui.label(format!("{:.2}", neighbor_snr.snr)).on_hover_text(
                                         format!(
@@ -436,7 +441,6 @@ impl Roster {
                                 node_info.node_id,
                                 Default::default(),
                             ));
-                            return;
                         }
                     });
                 }
@@ -445,11 +449,9 @@ impl Roster {
                 let timediff = node_info
                     .gateway_for
                     .values()
-                    .map(|v| v.iter().map(|v| v.timestamp).max())
-                    .flatten()
+                    .filter_map(|v| v.iter().map(|v| v.timestamp).max())
                     .max()
-                    .map(|timestamp| format_timediff(timestamp, current_datetime))
-                    .flatten();
+                    .and_then(|timestamp| format_timediff(timestamp, current_datetime));
                 let label = if let Some(timediff) = timediff {
                     format!("Gateway {} ({} ago)", node_info.gateway_for.len(), timediff)
                 } else {
@@ -468,7 +470,6 @@ impl Roster {
                             node_info.node_id,
                             Default::default(),
                         ));
-                        return;
                     }
                 });
             }
@@ -511,16 +512,14 @@ impl Roster {
                 if enabled && telemetry_enabled_index.is_none() {
                     self.telemetry_enabled_for
                         .entry(*telemetry_variant)
-                        .or_insert(Default::default())
+                        .or_default()
                         .push(node_info.node_id);
-                } else if !enabled {
-                    if let Some(position) = telemetry_enabled_index {
-                        self.telemetry_enabled_for
-                            .entry(*telemetry_variant)
-                            .and_modify(|v| {
-                                v.swap_remove(position);
-                            });
-                    }
+                } else if !enabled && let Some(position) = telemetry_enabled_index {
+                    self.telemetry_enabled_for
+                        .entry(*telemetry_variant)
+                        .and_modify(|v| {
+                            v.swap_remove(position);
+                        });
                 }
             };
 
@@ -543,8 +542,8 @@ impl Roster {
 
             let mut telemetry_variants = node_info
                 .telemetry
-                .iter()
-                .map(|(k, _)| *k)
+                .keys()
+                .copied()
                 .filter(|k| !device_telemetry.contains(k))
                 .collect::<Vec<_>>();
             telemetry_variants.sort();

@@ -1,3 +1,5 @@
+//! Encryption of direct messages between peers.
+
 use super::{Decrypt, Encrypt};
 use crate::keyring::{key::K256, node_id::NodeId};
 use aes::Aes256;
@@ -5,21 +7,20 @@ use ccm::{
     Ccm, KeyInit,
     aead::{self, Aead},
 };
-use rand::Rng;
+use rand::RngExt;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
-// Data to decrypt using `Curve25519`
 #[derive(Debug)]
+/// A cipher using a secret derived from the two peers’ keys.
 pub struct PKI {
-    // Part of nonce
     from: NodeId,
 
-    // Shared key to decrypt message
     shared_key: K256,
 }
 
 impl PKI {
+    /// Derive a cipher from the remote public key and local private key.
     pub fn new(remote: NodeId, remote_pubkey: K256, local_privkey: K256) -> Self {
         let remote_public = PublicKey::from(*remote_pubkey.as_bytes());
         let local_secret = StaticSecret::from(*local_privkey.as_bytes());
@@ -33,8 +34,8 @@ impl PKI {
     }
 }
 
-fn prepare_nonce(packet_id: u32, from: NodeId, extra_nonce: &[u8; 4]) -> [u8; 16] {
-    let mut nonce = [0u8; 16];
+fn prepare_nonce(packet_id: u32, from: NodeId, extra_nonce: &[u8; 4]) -> [u8; 13] {
+    let mut nonce = [0u8; 13];
 
     nonce[..4].copy_from_slice(&packet_id.to_le_bytes());
     nonce[4..8].copy_from_slice(extra_nonce);
@@ -47,31 +48,29 @@ const AUTH_LEN: usize = 8;
 const EXTRA_NONCE_LEN: usize = 4;
 
 impl Decrypt for PKI {
-    fn decrypt(&self, packet_id: u32, buffer: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn decrypt(&self, packet_id: u32, buffer: Vec<u8>) -> crate::Result<Vec<u8>> {
         if buffer.len() < AUTH_LEN + EXTRA_NONCE_LEN {
-            return Err(format!(
-                "PKI: {} bytes is not enough to decode",
-                buffer.len()
-            ));
+            return Err(crate::Error::ShortCiphertext {
+                actual: buffer.len(),
+            });
         }
 
         let (ciphertext_with_auth, tail) = buffer.split_at(buffer.len() - EXTRA_NONCE_LEN);
         let nonce = prepare_nonce(packet_id, self.from, tail.try_into().unwrap());
 
-        let cipher = Ccm::<Aes256, ccm::consts::U8, ccm::consts::U13>::new_from_slice(
-            self.shared_key.as_bytes(),
-        )
-        .map_err(|e| format!("PKI cipher init failed: {}", e))?;
+        let cipher = Ccm::<Aes256, ccm::consts::U8, ccm::consts::U13>::new(
+            self.shared_key.as_bytes().into(),
+        );
 
         cipher
             .decrypt(
-                nonce[0..13].into(),
+                (&nonce).into(),
                 aead::Payload {
                     msg: ciphertext_with_auth,
                     aad: &[],
                 },
             )
-            .map_err(|e| format!("PKI decrypt failed: {}", e))
+            .map_err(|source| crate::Error::Decrypt { source })
     }
 }
 
@@ -80,26 +79,42 @@ fn generate_extra_nonce() -> [u8; EXTRA_NONCE_LEN] {
 }
 
 impl Encrypt for PKI {
-    fn encrypt(&self, packet_id: u32, buffer: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn encrypt(&self, packet_id: u32, buffer: Vec<u8>) -> crate::Result<Vec<u8>> {
         let extra_nonce = generate_extra_nonce();
         let nonce = prepare_nonce(packet_id, self.from, &extra_nonce);
 
-        let cipher = Ccm::<Aes256, ccm::consts::U8, ccm::consts::U13>::new_from_slice(
-            self.shared_key.as_bytes(),
-        )
-        .map_err(|e| format!("PKI cipher init failed: {}", e))?;
+        let cipher = Ccm::<Aes256, ccm::consts::U8, ccm::consts::U13>::new(
+            self.shared_key.as_bytes().into(),
+        );
 
         let mut ciphertext_with_auth = cipher
             .encrypt(
-                nonce[0..13].into(),
+                (&nonce).into(),
                 aead::Payload {
                     msg: &buffer,
                     aad: &[],
                 },
             )
-            .map_err(|e| format!("PKI encrypt failed: {}", e))?;
+            .map_err(|source| crate::Error::Encrypt { source })?;
 
         ciphertext_with_auth.extend_from_slice(&extra_nonce);
         Ok(ciphertext_with_auth)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decrypts_a_packet_from_the_remote_peer() {
+        let sender = K256::from([3; 32]);
+        let receiver = K256::from([5; 32]);
+        let node: NodeId = 123.into();
+        let encryptor = PKI::new(node, receiver.public_key(), sender);
+        let decryptor = PKI::new(node, sender.public_key(), receiver);
+        let payload = vec![1, 2, 3];
+        let packet = encryptor.encrypt(456, payload.clone()).unwrap();
+        assert_eq!(decryptor.decrypt(456, packet).unwrap(), payload);
     }
 }

@@ -1,18 +1,23 @@
-use rand::Rng;
+//! Meshtastic node addresses.
+
+use crate::Error;
+use rand::RngExt;
 use serde::de::{self, Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
 use std::fmt::{self, LowerHex, UpperHex};
-use std::num;
 use std::str;
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Ord, Hash)]
+/// The 32-bit address of a mesh node.
 pub struct NodeId(u32);
 
 impl NodeId {
+    /// Return the address in little-endian wire order.
     pub fn to_bytes(self) -> [u8; 4] {
         self.0.to_le_bytes()
     }
 
+    /// Return the address for all nodes.
     pub fn broadcast() -> Self {
         NodeId(0xffffffff)
     }
@@ -58,7 +63,7 @@ impl<'de> Deserialize<'de> for NodeId {
 }
 
 impl TryFrom<&str> for NodeId {
-    type Error = num::ParseIntError;
+    type Error = Error;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
         if s == "^all" {
@@ -72,13 +77,13 @@ impl TryFrom<&str> for NodeId {
         }
         .map_or(s, |v| v);
 
-        let value = u32::from_str_radix(hex_part, 16)?;
+        let value = u32::from_str_radix(hex_part, 16).map_err(|source| Error::NodeId { source })?;
         Ok(NodeId(value))
     }
 }
 
 impl TryFrom<String> for NodeId {
-    type Error = num::ParseIntError;
+    type Error = Error;
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
         s.as_str().try_into()

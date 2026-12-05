@@ -1,14 +1,17 @@
+//! Short addresses carried by the routing headers.
+
 use std::fmt;
 
 use meshtastic_connect::keyring::node_id::NodeId;
 
-// Last byte of NodeId
 #[derive(
     Debug, serde::Deserialize, serde::Serialize, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Copy,
 )]
+/// The low byte of a Meshtastic node ID.
 pub struct ByteNodeId(u8);
 
 impl ByteNodeId {
+    /// Return the zero address used when no hop is set.
     pub fn zero() -> Self {
         ByteNodeId(0)
     }
@@ -27,14 +30,17 @@ impl From<NodeId> for ByteNodeId {
 }
 
 impl TryFrom<&str> for ByteNodeId {
-    type Error = std::num::ParseIntError;
+    type Error = crate::Error;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        if value.len() == 3 {
-            Ok(ByteNodeId(u8::from_str_radix(&value[1..], 16)?))
+        let hex = if value.len() == 3 {
+            value.get(1..).unwrap_or(value)
         } else {
-            Ok(ByteNodeId(u8::from_str_radix(value, 16)?))
-        }
+            value
+        };
+        u8::from_str_radix(hex, 16)
+            .map(Self)
+            .map_err(|source| crate::Error::ByteNodeId { source })
     }
 }
 

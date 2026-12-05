@@ -91,11 +91,9 @@ impl<'de> Deserialize<'de> for Peer {
                 }
                 let node_id = node_id.ok_or_else(|| de::Error::missing_field(NODE_ID_NAME))?;
                 let private_key = private_key.unwrap_or(None);
-                let public_key = if public_key.is_none() && private_key.is_some() {
-                    private_key.unwrap().public_key()
-                } else {
-                    public_key.ok_or_else(|| de::Error::missing_field(PUBLIC_KEY_NAME))?
-                };
+                let public_key = public_key
+                    .or_else(|| private_key.map(|key| key.public_key()))
+                    .ok_or_else(|| de::Error::missing_field(PUBLIC_KEY_NAME))?;
 
                 Ok(Peer {
                     node_id,
@@ -114,20 +112,20 @@ impl<'de> Deserialize<'de> for Peer {
 }
 
 impl Peer {
-    pub fn new(node_id: NodeId, secret_key: K256) -> Result<Self, String> {
-        Ok(Self {
+    pub fn new(node_id: NodeId, secret_key: K256) -> Self {
+        Self {
             node_id,
             public_key: secret_key.public_key(),
             private_key: Some(secret_key),
-        })
+        }
     }
 
-    pub fn new_remote_peer(node_id: NodeId, public_key: K256) -> Result<Self, String> {
-        Ok(Self {
+    pub fn new_remote_peer(node_id: NodeId, public_key: K256) -> Self {
+        Self {
             node_id,
             public_key,
             private_key: None,
-        })
+        }
     }
 }
 

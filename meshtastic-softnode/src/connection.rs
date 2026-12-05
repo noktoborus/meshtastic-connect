@@ -15,15 +15,19 @@ use meshtastic_connect::{
 use std::process::exit;
 
 pub enum Sender {
-    UDP(SplitSink<udp::Udp, meshtastic::MeshPacket>),
+    Udp(SplitSink<udp::Udp, meshtastic::MeshPacket>),
     Stream(SplitSink<mqtt_stream::MqttStream, mqtt_stream::MqttStreamSendData>),
-    MQTT(mqtt::MqttSender),
+    Mqtt(mqtt::MqttSender),
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The receive loop owns the active transport directly."
+)]
 pub enum Receiver {
-    UDP(SplitStream<udp::Udp>),
+    Udp(SplitStream<udp::Udp>),
     Stream(SplitStream<mqtt_stream::MqttStream>),
-    MQTT(mqtt::MqttReceiver),
+    Mqtt(mqtt::MqttReceiver),
 }
 
 pub enum DataVariant {
@@ -43,7 +47,7 @@ impl Sender {
     pub async fn send(&mut self, send_data: SendData) -> Result<(), std::io::Error> {
         let (channel_id, mesh_packet) = send_data;
         match self {
-            Sender::UDP(udp) => {
+            Sender::Udp(udp) => {
                 println!("UDP: Sending...");
                 udp.send(mesh_packet).await
             }
@@ -56,7 +60,7 @@ impl Sender {
                     ))
                     .await
             }
-            Sender::MQTT(mqtt) => {
+            Sender::Mqtt(mqtt) => {
                 println!("MQTT: Sending to {}...", channel_id);
                 mqtt.send((channel_id, mesh_packet)).await
             }
@@ -78,7 +82,6 @@ async fn udp_next(udp: &mut SplitStream<udp::Udp>) -> Result<Incoming, std::io::
 }
 
 async fn stream_next(
-    // Need to add struct StreamContext to store: nodeid from `FromRadio(MyNodeInfo)` message
     stream_connection: &mut SplitStream<mqtt_stream::MqttStream>,
 ) -> Result<Incoming, std::io::Error> {
     let recv_data = stream_connection.next().await.ok_or(std::io::Error::new(
@@ -117,7 +120,6 @@ async fn stream_next(
 
             Incoming {
                 connection_hint: None,
-                // TODO: put stream's node id
                 gateway_id: None,
                 data: DataVariant::Unstructured(message.into()),
             }
@@ -125,7 +127,6 @@ async fn stream_next(
 
         mqtt_stream::MqttStreamRecvData::Unstructured(bytes_mut) => Incoming {
             connection_hint: None,
-            // TODO: put stream's node id
             gateway_id: None,
             data: DataVariant::Unstructured(bytes_mut.to_vec()),
         },
@@ -146,9 +147,9 @@ async fn mqtt_next(mqtt: &mut mqtt::MqttReceiver) -> Result<Incoming, std::io::E
 impl Receiver {
     pub async fn next(&mut self) -> Result<Incoming, std::io::Error> {
         match self {
-            Receiver::UDP(udp) => udp_next(udp).await,
+            Receiver::Udp(udp) => udp_next(udp).await,
             Receiver::Stream(stream_connection) => stream_next(stream_connection).await,
-            Receiver::MQTT(mqtt) => mqtt_next(mqtt).await,
+            Receiver::Mqtt(mqtt) => mqtt_next(mqtt).await,
         }
     }
 }
@@ -183,7 +184,7 @@ pub async fn build(
     soft_node: &SoftNodeConfig,
 ) -> (Sender, Receiver, Option<Heartbeat>) {
     match transport_config.variant {
-        config::SoftNodeVariant::UDP(udp) => {
+        config::SoftNodeVariant::Udp(udp) => {
             let multicast_description = if let Some(multicast) = udp.join_multicast {
                 let multicast_description = udp::Multicast {
                     address: multicast.multicast,
@@ -205,17 +206,14 @@ pub async fn build(
                 None
             };
 
-            let udp = udp::UdpBuilder::new(
-                udp.bind_address.into(),
-                udp.remote_address.into(),
-                multicast_description,
-            );
+            let udp =
+                udp::UdpBuilder::new(udp.bind_address, udp.remote_address, multicast_description);
             let udp = udp.connect().await.unwrap();
             let (sender, receiver) = udp.split();
 
-            (Sender::UDP(sender), Receiver::UDP(receiver), None)
+            (Sender::Udp(sender), Receiver::Udp(receiver), None)
         }
-        config::SoftNodeVariant::TCP(ref tcp_config) => {
+        config::SoftNodeVariant::Tcp(ref tcp_config) => {
             println!("Connect TCP to {}", tcp_config.address);
 
             let mut connection = stream::tcp::TcpBuilder::new(tcp_config.address)
@@ -254,7 +252,7 @@ pub async fn build(
                 heartbeat,
             )
         }
-        config::SoftNodeVariant::SERIAL(ref serial_config) => {
+        config::SoftNodeVariant::Serial(ref serial_config) => {
             println!(
                 "Connect SERIAL to {} baudrate {}",
                 serial_config.port, serial_config.baudrate
@@ -295,7 +293,7 @@ pub async fn build(
                 heartbeat,
             )
         }
-        config::SoftNodeVariant::MQTT(mqttconfig) => {
+        config::SoftNodeVariant::Mqtt(mqttconfig) => {
             println!(
                 "Connect MQTT to {}@{} {:?}",
                 mqttconfig.username, mqttconfig.server, mqttconfig.topic
@@ -319,7 +317,7 @@ pub async fn build(
                 .unwrap();
             let (sender, receiver) = connection.split();
 
-            (Sender::MQTT(sender), Receiver::MQTT(receiver), None)
+            (Sender::Mqtt(sender), Receiver::Mqtt(receiver), None)
         }
     }
 }
@@ -330,9 +328,9 @@ fn build_mqtt_stream_for_method(
     method: &config::StreamMethod,
 ) -> mqtt_stream::MqttStream {
     match method {
-        config::StreamMethod::AUTO => todo!(),
+        config::StreamMethod::Auto => todo!(),
         config::StreamMethod::Direct => todo!(),
-        config::StreamMethod::FORCE(topic) => {
+        config::StreamMethod::Force(topic) => {
             mqtt_stream::MqttStream::new(stream, soft_node.node_id, topic.clone())
         }
     }

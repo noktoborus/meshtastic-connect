@@ -1,3 +1,5 @@
+//! Meshtastic frame encoding and decoding.
+
 use bytes::{BufMut, Bytes, BytesMut};
 use prost::Message;
 use std::io::ErrorKind;
@@ -10,6 +12,7 @@ const STREAM_PACKET_SIZE_MAX: u16 = 512;
 const STREAM_MAGIC_START1: u8 = 0x94;
 const STREAM_MAGIC_START2: u8 = 0xc3;
 const STREAM_HEADER_MAGIC: [u8; 2] = [STREAM_MAGIC_START1, STREAM_MAGIC_START2];
+/// The bytes written to wake a radio.
 pub const STREAM_WAKEUP_MAGIC: [u8; 4] = [
     STREAM_MAGIC_START1,
     STREAM_MAGIC_START1,
@@ -17,19 +20,22 @@ pub const STREAM_WAKEUP_MAGIC: [u8; 4] = [
     STREAM_MAGIC_START1,
 ];
 
+/// Output to write to the radio stream.
 pub enum BytesSequence {
-    // Wakeup sequence
+    /// Wakeup sequence
     Wakeup,
-    // Raw bytes to send without `STREAM_HEADER_MAGIC`
+    /// Raw bytes to send without `STREAM_HEADER_MAGIC`
     Unheaded(Bytes),
-    // Raw bytes to send with `STREAM_HEADER_MAGIC` and lengths
+    /// Raw bytes to send with `STREAM_HEADER_MAGIC` and lengths
     Headed(Bytes),
 }
 
 #[repr(C)]
 #[derive(Debug, Immutable, FromBytes, KnownLayout, IntoBytes)]
+/// The sync bytes and payload length of a frame.
 pub struct MeshtasticStreamHeader {
     magic: [u8; 2],
+    /// The payload length in network byte order.
     pub length: U16<zerocopy::byteorder::BE>,
 }
 
@@ -43,6 +49,7 @@ impl Default for MeshtasticStreamHeader {
 }
 
 impl MeshtasticStreamHeader {
+    /// Build a frame header with the given payload length.
     pub fn new(length: u16) -> Self {
         Self {
             magic: STREAM_HEADER_MAGIC,
@@ -51,15 +58,22 @@ impl MeshtasticStreamHeader {
     }
 }
 
+/// The sequence ID of a packet received from the radio.
 pub type PacketId = u32;
 
+/// Input decoded from the radio stream.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The stream passes radio frames without boxing them."
+)]
 pub enum StreamRecvData {
-    // FromRadio structured data
+    /// FromRadio structured data
     FromRadio(PacketId, meshtastic::from_radio::PayloadVariant),
-    // Raw, journal or other unrecognized data
+    /// Raw, journal or other unrecognized data
     Unstructured(BytesMut),
 }
 
+/// The codec for Meshtastic serial and TCP framing.
 pub struct MeshtasticStreamCodec;
 
 impl Decoder for MeshtasticStreamCodec {
@@ -89,16 +103,17 @@ impl Decoder for MeshtasticStreamCodec {
         }
 
         let header_bytes = &src[..HEADER_LEN];
-        let header: &MeshtasticStreamHeader;
-        match MeshtasticStreamHeader::ref_from_bytes(header_bytes) {
-            Ok(result) => header = result,
-            Err(e) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    e.to_string(),
-                ));
-            }
-        }
+
+        let header: &MeshtasticStreamHeader =
+            match MeshtasticStreamHeader::ref_from_bytes(header_bytes) {
+                Ok(result) => result,
+                Err(e) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        e.to_string(),
+                    ));
+                }
+            };
 
         if header.magic != STREAM_HEADER_MAGIC {
             return Err(std::io::Error::new(
@@ -133,10 +148,10 @@ impl Decoder for MeshtasticStreamCodec {
                             payload_variant,
                         )))
                     } else {
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::Other,
-                            format!("Radio send no payload: {:?}", from_radio),
-                        ))
+                        Err(std::io::Error::other(format!(
+                            "Radio send no payload: {:?}",
+                            from_radio
+                        )))
                     }
                 }
                 Err(e) => Err(std::io::Error::new(

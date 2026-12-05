@@ -1,5 +1,6 @@
+use super::color_generator::ColorGenerator;
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
-use egui::{Align2, Color32, RichText, Style, TextStyle, epaint::Hsva};
+use egui::{Align2, Color32, RichText, Style, TextStyle};
 use egui_plot::{HLine, Line, PlotItem, PlotUi, Points, Text};
 use std::{sync::Arc, time::Duration};
 
@@ -11,40 +12,12 @@ use crate::app::{
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 pub struct Telemetry {}
 
-#[derive(Default)]
-struct ColorGenerator {
-    next_auto_color_idx: usize,
-}
-
-impl ColorGenerator {
-    fn next_color(&mut self) -> Color32 {
-        let i = self.next_auto_color_idx;
-        self.next_auto_color_idx += 1;
-        let golden_ratio = (5.0_f32.sqrt() - 1.0) / 2.0; // 0.61803398875
-        let h = i as f32 * golden_ratio;
-        Hsva::new(h, 0.85, 0.5, 1.0).into() // TODO(emilk): OkLab or some other perspective color space
-    }
-}
-
-fn plot_value_is_printable(_plot_ui: &PlotUi<'_>) -> Option<TextStyle> {
-    // let bounds = plot_ui.plot_bounds();
-    // let visible_width = bounds.max()[0] - bounds.min()[0];
-    // let visible_height = bounds.max()[1] - bounds.min()[1];
-
-    // const ZOOM_THRESHOLD: f64 = 500.0;
-    // const ZOOM_SMALL_THRESHOLD: f64 = 1200.0;
-
-    // if visible_width < ZOOM_THRESHOLD && visible_height < ZOOM_THRESHOLD {
-    Some(TextStyle::Body)
-    // } else if visible_width < ZOOM_SMALL_THRESHOLD && visible_height < ZOOM_SMALL_THRESHOLD {
-    //     Some(TextStyle::Small)
-    // } else {
-    //     None
-    // }
-}
-
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The plot supplies layout, series, and unit settings."
+)]
 fn plot_value(
-    text_value_style: TextStyle,
+    text_style: TextStyle,
     style: &Arc<Style>,
     name: &str,
     color: Color32,
@@ -63,7 +36,7 @@ fn plot_value(
     let title = telemetry_formatter.format(value.value, telemetry_variant);
 
     let text_widget = RichText::new(title)
-        .text_style(text_value_style)
+        .text_style(text_style)
         .background_color(style.visuals.extreme_bg_color.gamma_multiply(0.5));
     let text = Text::new(name, point.into(), text_widget)
         .color(color)
@@ -85,9 +58,6 @@ impl Telemetry {
     const MINS_PER_H: f64 = 60.0;
 
     fn x_grid(input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
-        // Note: this always fills all possible marks. For optimization, `input.bounds`
-        // could be used to decide when the low-interval grids (minutes) should be added.
-
         let mut marks = vec![];
 
         let (min, max) = input.bounds;
@@ -96,16 +66,12 @@ impl Telemetry {
 
         for i in min..=max {
             let step_size = if i % Self::MINS_PER_DAY as usize == 0 {
-                // 1 day
                 Self::MINS_PER_DAY
             } else if i % Self::MINS_PER_H as usize == 0 {
-                // 1 hour
                 Self::MINS_PER_H
             } else if i % 5 == 0 {
-                // 5 minutes
                 5.0
             } else {
-                // skip grids below 5 minutes
                 continue;
             };
 
@@ -145,11 +111,20 @@ impl Telemetry {
             .legend(legend)
             .custom_x_axes(x_axes)
             .x_grid_spacer(Self::x_grid)
-            .label_formatter(|a, b| lf.format(a, b));
+            .label_formatter(|hover| {
+                let (name, point) = match *hover {
+                    egui_plot::HoverPosition::NearDataPoint {
+                        plot_name,
+                        position,
+                        ..
+                    } => (plot_name, position),
+                    egui_plot::HoverPosition::Elsewhere { position } => ("", position),
+                };
+                Some(lf.format(name, &point))
+            });
 
         let style = ui.style().clone();
         legend_plot.show(ui, |plot_ui| {
-            let text_value_style = plot_value_is_printable(plot_ui);
             for (title, telemetry_variant, node_telemetry) in telemetry.iter() {
                 let mut min_value: Option<TelemetryValue> = None;
                 let mut max_value: Option<TelemetryValue> = None;
@@ -158,18 +133,18 @@ impl Telemetry {
 
                 let mut last_timestamp = node_telemetry.values.first().map(|v| v.timestamp);
                 for v in node_telemetry.values.iter() {
-                    if let Some(last_timestamp) = last_timestamp {
-                        if v.timestamp - last_timestamp > TimeDelta::hours(2) {
-                            point_groups.push(c);
-                            c = Vec::new();
-                        }
+                    if let Some(last_timestamp) = last_timestamp
+                        && v.timestamp - last_timestamp > TimeDelta::hours(2)
+                    {
+                        point_groups.push(c);
+                        c = Vec::new();
                     }
                     last_timestamp = Some(v.timestamp);
 
-                    if min_value.as_ref().map_or(true, |min| min.value > v.value) {
+                    if min_value.as_ref().is_none_or(|min| min.value > v.value) {
                         min_value = Some(v.clone());
                     }
-                    if max_value.as_ref().map_or(true, |max| max.value < v.value) {
+                    if max_value.as_ref().is_none_or(|max| max.value < v.value) {
                         max_value = Some(v.clone());
                     }
                     c.push([
@@ -181,29 +156,29 @@ impl Telemetry {
 
                 let color = color_generator.next_color();
                 for points in point_groups {
-                    if min_value != max_value {
-                        if let Some(min_value) = &min_value {
-                            plot_ui.hline(
-                                HLine::new(
-                                    title,
-                                    telemetry_formatter.value(min_value.value, *telemetry_variant),
-                                )
-                                .color(color)
-                                .width(0.5),
-                            );
-                            plot_value(
-                                TextStyle::Small,
-                                &style,
+                    if min_value != max_value
+                        && let Some(min_value) = &min_value
+                    {
+                        plot_ui.hline(
+                            HLine::new(
                                 title,
-                                color,
-                                plot_ui,
-                                &min_value,
-                                Align2::CENTER_TOP,
-                                basetime,
-                                telemetry_formatter,
-                                *telemetry_variant,
-                            );
-                        }
+                                telemetry_formatter.value(min_value.value, *telemetry_variant),
+                            )
+                            .color(color)
+                            .width(0.5),
+                        );
+                        plot_value(
+                            TextStyle::Small,
+                            &style,
+                            title,
+                            color,
+                            plot_ui,
+                            min_value,
+                            Align2::CENTER_TOP,
+                            basetime,
+                            telemetry_formatter,
+                            *telemetry_variant,
+                        );
                     }
 
                     if let Some(max_value) = &max_value {
@@ -221,7 +196,7 @@ impl Telemetry {
                             title,
                             color,
                             plot_ui,
-                            &max_value,
+                            max_value,
                             Align2::CENTER_BOTTOM,
                             basetime,
                             telemetry_formatter,
@@ -234,54 +209,51 @@ impl Telemetry {
                     plot_ui.line(Line::new(title, points).id(id).color(color).width(3.0));
                 }
 
-                if let Some(text_value_style) = &text_value_style {
-                    if let Some(first_value) = node_telemetry.values.first() {
-                        if Some(first_value.value) != node_telemetry.values.last().map(|v| v.value)
-                        {
-                            plot_value(
-                                text_value_style.clone(),
-                                &style,
-                                title,
-                                color,
-                                plot_ui,
-                                first_value,
-                                Align2::RIGHT_CENTER,
-                                basetime,
-                                telemetry_formatter,
-                                *telemetry_variant,
-                            );
-                        }
-                    }
+                if let Some(first_value) = node_telemetry.values.first()
+                    && Some(first_value.value) != node_telemetry.values.last().map(|v| v.value)
+                {
+                    plot_value(
+                        TextStyle::Body,
+                        &style,
+                        title,
+                        color,
+                        plot_ui,
+                        first_value,
+                        Align2::RIGHT_CENTER,
+                        basetime,
+                        telemetry_formatter,
+                        *telemetry_variant,
+                    );
+                }
 
-                    if node_telemetry.values.len() > 1 {
-                        for min_peaks_value in node_telemetry.min_peaks.iter() {
-                            plot_value(
-                                text_value_style.clone(),
-                                &style,
-                                title,
-                                color,
-                                plot_ui,
-                                min_peaks_value,
-                                Align2::CENTER_BOTTOM,
-                                basetime,
-                                telemetry_formatter,
-                                *telemetry_variant,
-                            );
-                        }
-                        for max_peaks_value in node_telemetry.max_peaks.iter() {
-                            plot_value(
-                                text_value_style.clone(),
-                                &style,
-                                title,
-                                color,
-                                plot_ui,
-                                max_peaks_value,
-                                Align2::CENTER_TOP,
-                                basetime,
-                                telemetry_formatter,
-                                *telemetry_variant,
-                            );
-                        }
+                if node_telemetry.values.len() > 1 {
+                    for min_peaks_value in node_telemetry.min_peaks.iter() {
+                        plot_value(
+                            TextStyle::Body,
+                            &style,
+                            title,
+                            color,
+                            plot_ui,
+                            min_peaks_value,
+                            Align2::CENTER_BOTTOM,
+                            basetime,
+                            telemetry_formatter,
+                            *telemetry_variant,
+                        );
+                    }
+                    for max_peaks_value in node_telemetry.max_peaks.iter() {
+                        plot_value(
+                            TextStyle::Body,
+                            &style,
+                            title,
+                            color,
+                            plot_ui,
+                            max_peaks_value,
+                            Align2::CENTER_TOP,
+                            basetime,
+                            telemetry_formatter,
+                            *telemetry_variant,
+                        );
                     }
                 }
                 if let Some(last_value) = node_telemetry.values.last() {
@@ -354,7 +326,6 @@ impl TimeFormatter {
 
             format!("{}", datetime.format("%d/%m/%Y"))
         } else {
-            // Hours and minutes
             format!("{h}:{m:02}", h = hour(minutes), m = minute(minutes))
         }
     }

@@ -1,3 +1,5 @@
+//! Position estimates from radio signal reports.
+
 use std::collections::HashMap;
 
 use geo::Point;
@@ -34,7 +36,7 @@ fn offset_point(
     Point::new(to.x() + unit_x * distance_km, to.y() + unit_y * distance_km)
 }
 
-// Want audit: it is a LLM's code
+/// Compute a position from weighted observations.
 pub fn compute_weighted_center(
     positions: Vec<(i32, walkers::Position)>,
 ) -> Option<walkers::Position> {
@@ -55,6 +57,7 @@ pub fn compute_weighted_center(
     }
 }
 
+/// Estimate a node position from nearby nodes with a known position.
 pub fn assume_position(
     node_info: &NodeInfo,
     nodes: &HashMap<NodeId, NodeInfo>,
@@ -63,32 +66,19 @@ pub fn assume_position(
     let to_pos_info =
         |node_id, gateway_info: Option<&GatewayInfo>| -> Option<(i32, walkers::Position)> {
             if let Some(gateway_info) = gateway_info {
-                nodes
-                    .get(node_id)
-                    .map(|v| {
-                        gateway_info
-                            .rx_info
-                            .as_ref()
-                            .map(|rx_info| {
-                                if let Some(position) = v
-                                    .position
-                                    .last()
-                                    .map(|pos| walkers::Position::new(pos.longitude, pos.latitude))
-                                    .or_else(|| {
-                                        nodebook
-                                            .node_get(node_id)
-                                            .map(|annotation| annotation.position)
-                                            .flatten()
-                                    })
-                                {
-                                    Some((rx_info.rx_rssi, position))
-                                } else {
-                                    None
-                                }
+                nodes.get(node_id).and_then(|v| {
+                    gateway_info.rx_info.as_ref().and_then(|rx_info| {
+                        v.position
+                            .last()
+                            .map(|pos| walkers::Position::new(pos.longitude, pos.latitude))
+                            .or_else(|| {
+                                nodebook
+                                    .node_get(node_id)
+                                    .and_then(|annotation| annotation.position)
                             })
-                            .flatten()
+                            .map(|position| (rx_info.rx_rssi, position))
                     })
-                    .flatten()
+                })
             } else {
                 None
             }

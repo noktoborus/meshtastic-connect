@@ -40,7 +40,7 @@ impl JournalPanel {
     fn show_journal_entry(
         &self,
         ui: &mut egui::Ui,
-        journal: &Vec<JournalData>,
+        journal: &[JournalData],
         journal_index: usize,
         node_filter: &mut NodeFilter,
     ) -> Result<f32, ()> {
@@ -130,30 +130,25 @@ impl JournalPanel {
                                 .small(gateway.to_string())
                                 .on_hover_text("Gateway Node ID\nclick to filter by gateway")
                                 .clicked()
-                            {
-                                if let Some(gateway) = entry.gateway {
+                                && let Some(gateway) = entry.gateway {
                                     node_filter.set_filters(&mut vec![FilterVariant::HopDistance(
                                         gateway, 0, 7,
                                     )]);
                                 }
-                            }
                         }
                     }
 
-                    if entry.relay != ByteNodeId::zero() {
-                        if ui
+                    if entry.relay != ByteNodeId::zero()
+                        && ui
                             .small(entry.relay.to_string())
                             .on_hover_text("Relay Node ID\nclick to filter by gateway and relay")
                             .clicked()
-                        {
-                            if let Some(gateway) = entry.gateway {
+                            && let Some(gateway) = entry.gateway {
                                 node_filter.set_filters(&mut vec![
                                     FilterVariant::HopDistance(gateway, 0, 0),
                                     FilterVariant::ByteNodeId(entry.relay),
                                 ]);
-                            }
-                        };
-                    }
+                            };
 
                     if entry.via_mqtt {
                         ui.small("via MQTT")
@@ -217,12 +212,7 @@ impl JournalPanel {
             .height())
     }
 
-    pub fn ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        journal: &Vec<JournalData>,
-        node_filter: &mut NodeFilter,
-    ) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, journal: &[JournalData], node_filter: &mut NodeFilter) {
         let mut scroll_area = ScrollArea::both().auto_shrink([false; 2]);
         let default_message_height = 20.0;
         let journal_length = journal.len();
@@ -254,8 +244,7 @@ impl JournalPanel {
                         break;
                     }
 
-                    if let Some(height_entry) = self.journal_rows_height.get(journal_index).clone()
-                    {
+                    if let Some(height_entry) = self.journal_rows_height.get(journal_index) {
                         let hypothetical_height = height_entry.unwrap_or(default_message_height);
 
                         if y_offset + hypothetical_height > viewport.top() {
@@ -281,7 +270,7 @@ impl JournalPanel {
                 }
             })
             .state
-            .offset
+            .clamped_offset()
             .y;
 
         if y_offset != 0.0 {
@@ -289,10 +278,10 @@ impl JournalPanel {
                 y_offset,
                 journal_length,
             });
-            Area::new(ui.id())
+            Area::new(ui.scope_id().with("journal_scroll_top"))
                 .anchor(Align2::RIGHT_TOP, [-15.0, 35.0])
                 .show(ui.ctx(), |ui| {
-                    if ui.button("⬆").clicked() {
+                    if ui.button("⬆").accessible_name("Scroll to top").clicked() {
                         self.scroll_info = Some(ScrollInfo {
                             y_offset: 0.0,
                             journal_length,
@@ -315,7 +304,7 @@ impl<'a> JournalRosterPlugin<'a> {
 
 impl<'a> roster::Plugin for JournalRosterPlugin<'a> {
     fn panel_header_ui(
-        self: &mut Self,
+        &mut self,
         _ui: &mut egui::Ui,
         _nodebook: &mut NodeBook,
     ) -> roster::PanelCommand {
@@ -323,7 +312,7 @@ impl<'a> roster::Plugin for JournalRosterPlugin<'a> {
     }
 
     fn panel_node_ui(
-        self: &mut Self,
+        &mut self,
         _ui: &mut egui::Ui,
         _node_info: &NodeInfo,
         _nodebook: &mut NodeBook,

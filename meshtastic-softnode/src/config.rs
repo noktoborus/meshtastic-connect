@@ -11,7 +11,7 @@ use meshtastic_connect::keyring::{
 };
 use std::{
     fs::File,
-    io::{BufReader, BufWriter},
+    io::BufReader,
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
@@ -21,12 +21,10 @@ use crate::publish;
 #[derive(clap::Parser, Debug)]
 #[command(version, about, long_about = None)]
 pub(crate) struct Args {
-    // Path to config file
-    // If file not exists, create it with default values
+    /// Path to the config file. A missing file is created with default values.
     #[arg(short, long, default_value_t = String::from("softnode.yaml"))]
     pub(crate) main_file: String,
-    // Path to file with keys to decode Peers and Channels messages
-    // This file is rewrite if new nodes are coming
+    /// Path to the YAML file with peer and channel keys.
     #[arg(short, long, default_value_t = String::from("keys.yaml"))]
     pub(crate) keys_file: String,
 }
@@ -106,22 +104,22 @@ pub(crate) struct SoftNodeChannel {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone, Copy)]
 pub(crate) struct Multicast {
-    // Multicast group for join
+    /// Multicast group for join
     pub(crate) multicast: IpAddr,
 
-    // Interface index to send multicast packets
+    /// Interface index to send multicast packets
     pub(crate) interface: IpAddr,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone, Copy)]
 pub(crate) struct Udp {
-    // Bind address for receiving multicast packets
+    /// Bind address for receiving multicast packets
     pub(crate) bind_address: SocketAddr,
 
-    // Remote address (multicast or over)
+    /// Destination address for outgoing packets.
     pub(crate) remote_address: SocketAddr,
 
-    // Join to group if set
+    /// Multicast group to join, if any.
     pub(crate) join_multicast: Option<Multicast>,
 }
 
@@ -140,17 +138,14 @@ impl Default for Udp {
 
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) enum StreamMethod {
-    // Use topic from node settings if MQTT (and mqtt proxy) is enabled
-    // instead, send direct messages from node.
-    AUTO,
+    /// Use the radio MQTT topic when proxying is enabled. Otherwise use the radio stream.
+    Auto,
 
-    // Send messages from transport.
-    // In this case, headers from soft node are replaced by
-    // transport node's headers.
+    /// Send through the radio and use its packet headers.
     Direct,
 
-    // Use this topic, regardless of the node settings
-    FORCE(String),
+    /// Use this topic, regardless of the node settings
+    Force(String),
 }
 
 impl Serialize for StreamMethod {
@@ -159,9 +154,9 @@ impl Serialize for StreamMethod {
         S: Serializer,
     {
         let value = match self {
-            StreamMethod::AUTO => "auto".into(),
+            StreamMethod::Auto => "auto".into(),
             StreamMethod::Direct => "direct".into(),
-            StreamMethod::FORCE(topic) => format!("force:{}", topic),
+            StreamMethod::Force(topic) => format!("force:{}", topic),
         };
         serializer.serialize_str(&value)
     }
@@ -174,9 +169,9 @@ impl<'de> Deserialize<'de> for StreamMethod {
     {
         let s = String::deserialize(deserializer)?;
         let value = match s.as_str() {
-            "auto" => StreamMethod::AUTO,
+            "auto" => StreamMethod::Auto,
             "direct" => StreamMethod::Direct,
-            s if s.starts_with("force:") => StreamMethod::FORCE(s[6..].into()),
+            s if s.starts_with("force:") => StreamMethod::Force(s[6..].into()),
             _ => return Err(de::Error::custom("invalid stream method")),
         };
         Ok(value)
@@ -185,7 +180,7 @@ impl<'de> Deserialize<'de> for StreamMethod {
 
 impl Default for StreamMethod {
     fn default() -> Self {
-        StreamMethod::FORCE("msh".into())
+        StreamMethod::Force("msh".into())
     }
 }
 
@@ -209,31 +204,28 @@ pub(crate) struct TCPConfig {
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+#[serde(rename_all = "UPPERCASE")]
 pub(crate) enum SoftNodeVariant {
-    UDP(Udp),
-    TCP(TCPConfig),
-    SERIAL(SerialConfig),
-    MQTT(MQTTConfig),
+    Udp(Udp),
+    Tcp(TCPConfig),
+    Serial(SerialConfig),
+    Mqtt(MQTTConfig),
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub(crate) enum TransportQuirk {
-    // Update 'hop_limit' value to one greater than the current value.
-    // It is suitable if you want to hide current node from the network.
-    // Some transports, like UDP multicast in original meshtastic's firmware
-    // decrement hop_limit by one and send it to local network.
+    /// Add back the hop subtracted by some receive transports.
     IncrementHopLimit,
-    // Set 'via_mqtt' flag to true in MeshPacket.
-    // Suitable for MQTT transport.
+    /// Set 'via_mqtt' flag to true in MeshPacket.
+    /// Suitable for MQTT transport.
     SetViaMQTT,
-    // Set 'via_mqtt' flag to false in MeshPacket.
+    /// Set 'via_mqtt' flag to false in MeshPacket.
     UnsetViaMQTT,
-    // if hop_start == 0 Set hop_start to 7 if hop_limit is 7:
-    // suitable if near node sent hop_start=0
+    /// Set an unset hop start to seven when the hop limit is seven.
     FixupHopStartIf0,
-    // Drop value in `next_hop` field
+    /// Drop value in `next_hop` field
     DropNextHop,
-    // Drop value in `relay_node` field
+    /// Drop value in `relay_node` field
     DropRelayNode,
 }
 
@@ -259,47 +251,40 @@ impl Default for SoftNodeTransport {
                 input: vec![TransportQuirk::IncrementHopLimit],
                 output: vec![],
             },
-            variant: SoftNodeVariant::UDP(Udp::default()),
+            variant: SoftNodeVariant::Udp(Udp::default()),
         }
     }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
-pub(crate) struct TlsAcme {
-    pub(crate) emails: Vec<String>,
-    pub(crate) domains: Vec<String>,
-    pub(crate) cache_dir: String,
-    pub(crate) is_prod: bool,
+pub(crate) struct IpcConfig {
+    pub(crate) socket: std::path::PathBuf,
+    #[serde(default)]
+    pub(crate) users: std::collections::BTreeMap<u32, IpcAccess>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
-pub(crate) struct WebConfig {
-    pub(crate) enabled: bool,
-    pub(crate) http_listen: SocketAddr,
-    // Serve this bundle on http's socket
-    pub(crate) serve_dir: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) tls_acme: Option<TlsAcme>,
-    pub(crate) select_limit: usize,
+pub(crate) struct IpcAccess {
+    #[serde(default)]
+    pub(crate) read: bool,
+    #[serde(default)]
+    pub(crate) send: Vec<String>,
 }
 
-impl Default for WebConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            http_listen: "127.0.0.1:8080".parse().unwrap(),
-            serve_dir: "./web/".to_string(),
-            tls_acme: None,
-            select_limit: 1000,
-        }
-    }
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+pub(crate) struct RtcConfig {
+    pub(crate) server_seed: String,
+    #[serde(default)]
+    pub(crate) clients: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub(crate) struct SoftNodeConfig {
     pub(crate) transport: Vec<SoftNodeTransport>,
     #[serde(default)]
-    pub(crate) web: WebConfig,
+    pub(crate) ipc: Option<IpcConfig>,
+    #[serde(default)]
+    pub(crate) rtc: Option<RtcConfig>,
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
@@ -322,7 +307,8 @@ impl Default for SoftNodeConfig {
         let public_key = private_key.public_key();
 
         Self {
-            web: Default::default(),
+            ipc: None,
+            rtc: None,
             transport: vec![Default::default()],
             name: "SoftNode".to_string(),
             short_name: "SFTN".to_string(),
@@ -375,49 +361,44 @@ pub(crate) struct Config {
     pub(crate) keys: KeyringConfig,
 }
 
-pub(crate) fn config_write<T>(path: &String, config: &T) -> Result<(), String>
+pub(crate) fn config_write<T>(path: &str, config: &T) -> crate::error::Result<()>
 where
     T: Serialize,
 {
-    println!("Try to write {}", path);
+    use crate::error::Error;
 
-    match File::create(&path) {
-        Ok(mut file) => {
-            let writer = BufWriter::new(&mut file);
-
-            match to_writer(writer, &config) {
-                Ok(_) => {
-                    println!("... ok");
-                    Ok(())
-                }
-                Err(e) => {
-                    println!("Config file `{}` not written: {}", path, e);
-                    Err(format!("Config file `{}` not written: {}", path, e))
-                }
-            }
-        }
-        Err(e) => {
-            println!("Config file `{}` is not accessible: {}", path, e);
-            Err(format!("Config file `{}` is not accessible: {}", path, e))
-        }
-    }
+    println!("Try to write {path}");
+    let file = File::create(path).map_err(|source| Error::Create {
+        path: path.into(),
+        source,
+    })?;
+    to_writer(file, config).map_err(|source| Error::Write {
+        path: path.into(),
+        source,
+    })?;
+    println!("... ok");
+    Ok(())
 }
 
-pub(crate) fn config_read<T>(path: &String) -> Result<Option<T>, serde_yaml_ng::Error>
+pub(crate) fn config_read<T>(path: &str) -> crate::error::Result<Option<T>>
 where
     T: DeserializeOwned,
 {
-    println!("Try to read {}", path);
-    match File::open(&path) {
-        Ok(file) => {
-            let reader = BufReader::new(file);
+    use crate::error::Error;
 
-            Ok(Some(from_reader::<_, T>(reader)?))
-        }
-        Err(e) => {
-            println!("Config file `{}` is not accessible: {}", path, e);
-            Ok(None)
-        }
+    println!("Try to read {path}");
+    match File::open(path) {
+        Ok(file) => from_reader(BufReader::new(file))
+            .map(Some)
+            .map_err(|source| Error::Parse {
+                path: path.into(),
+                source,
+            }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Open {
+            path: path.into(),
+            source,
+        }),
     }
 }
 
@@ -468,13 +449,11 @@ pub(crate) fn load_config(args: &Args) -> Option<Config> {
         }
     };
 
-    if !keys.is_some() || !soft_node.is_some() {
-        println!("Soft node config not loaded");
-        None
-    } else {
-        Some(Config {
-            soft_node: soft_node.unwrap(),
-            keys: keys.unwrap(),
-        })
+    match (soft_node, keys) {
+        (Some(soft_node), Some(keys)) => Some(Config { soft_node, keys }),
+        _ => {
+            println!("Soft node config not loaded");
+            None
+        }
     }
 }
