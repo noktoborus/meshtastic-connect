@@ -7,7 +7,10 @@ use chrono::{DateTime, Utc};
 use egui::{Align2, Button, Color32, Context, FontId, Pos2, Rect, Vec2};
 use geo::{Distance, Haversine};
 use meshtastic_connect::keyring::node_id::NodeId;
-use walkers::{HttpTiles, MapMemory, lon_lat, sources::OpenStreetMap};
+use walkers::{
+    HttpOptions, HttpSource, MapMemory, Palette, StyledSources, Waymark, lon_lat,
+    sources::OpenFreeMap,
+};
 
 use walkers_extras::{LabeledSymbol, LabeledSymbolStyle, Place, Symbol};
 
@@ -20,13 +23,34 @@ use crate::app::{
 use crate::app::{node_filter::NodeFilter, roster};
 
 pub struct MapContext {
-    tiles: HttpTiles,
+    tiles: StyledSources,
+    dark_mode: bool,
 }
 
 impl MapContext {
     pub fn new(egui_ctx: Context) -> Self {
+        let dark_mode = egui_ctx.theme() == egui::Theme::Dark;
+        let source = HttpSource::new(OpenFreeMap, HttpOptions::default(), egui_ctx.clone());
         Self {
-            tiles: HttpTiles::new(OpenStreetMap, egui_ctx),
+            tiles: StyledSources::new(Self::style(dark_mode), egui_ctx)
+                .with_tiled_source("openmaptiles", source),
+            dark_mode,
+        }
+    }
+
+    fn style(dark_mode: bool) -> walkers::Style {
+        let palette = if dark_mode {
+            Palette::dark()
+        } else {
+            Palette::light()
+        };
+        Waymark::new(palette).build()
+    }
+
+    fn set_dark_mode(&mut self, dark_mode: bool) {
+        if self.dark_mode != dark_mode {
+            self.tiles.set_style(Self::style(dark_mode));
+            self.dark_mode = dark_mode;
         }
     }
 }
@@ -110,13 +134,14 @@ impl MapPanel {
         nodebook: &mut NodeBook,
     ) {
         {
+            map_context.set_dark_mode(ui.visuals().dark_mode);
+            for attribution in map_context.tiles.attributions() {
+                ui.hyperlink_to(attribution.text, attribution.url);
+            }
             let map_nodes = MapPointsPlugin::new(node_filter, nodes, &mut self.memory, nodebook);
-            let map = walkers::Map::new(
-                Some(&mut map_context.tiles),
-                &mut self.map_memory,
-                lon_lat(17.03664, 51.09916),
-            )
-            .with_plugin(map_nodes);
+            let map = walkers::Map::new(None, &mut self.map_memory, lon_lat(17.03664, 51.09916))
+                .with_layer(&mut map_context.tiles, 1.0)
+                .with_plugin(map_nodes);
             ui.add(map);
         }
 

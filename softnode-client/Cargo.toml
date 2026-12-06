@@ -9,7 +9,7 @@ futures.workspace = true
 thiserror.workspace = true
 base64.workspace = true
 chrono = { workspace = true, features = ["serde"] }
-eframe = { workspace = true, features = ["default_fonts", "accesskit", "persistence", "wayland", "x11", "wgpu"] }
+eframe = { workspace = true, features = ["default_fonts", "accesskit", "clipboard", "links", "persistence", "wayland", "x11", "wgpu"] }
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 egui_extras = { workspace = true, features = ["syntect"] }
 egui_plot.workspace = true
@@ -20,7 +20,7 @@ prost.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
-walkers = { workspace = true, features = ["serde"] }
+walkers = { workspace = true, features = ["mvt", "serde"] }
 walkers_extras.workspace = true
 
 tokio = { workspace = true, features = ["net", "time"] }
