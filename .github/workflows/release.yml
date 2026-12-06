@@ -14,16 +14,34 @@ jobs:
         include:
           - runner: ubuntu-24.04
             target: x86_64-linux
+            interpreter: /lib64/ld-linux-x86-64.so.2
           - runner: ubuntu-24.04-arm
             target: aarch64-linux
+            interpreter: /lib/ld-linux-aarch64.so.1
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@v17
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config protobuf-compiler cmake libudev-dev libwayland-dev libxkbcommon-dev libgl-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+      - run: rustup update stable
       - name: Clean Cargo output
-        run: nix develop --command cargo clean
+        run: cargo +stable clean
       - name: Build release binaries
-        run: nix develop --command cargo build --locked --release --workspace
+        run: cargo +stable build --locked --release --workspace
+      - name: Check Linux loader and library paths
+        env:
+          INTERPRETER: ${{ matrix.interpreter }}
+        run: |
+          for binary in target/release/meshtastic-softnode target/release/softnode-client; do
+            readelf -lW "$binary" | grep -F "[Requesting program interpreter: ${INTERPRETER}]"
+            dynamic="$(readelf -dW "$binary")"
+            if grep -F /nix/store/ <<< "$dynamic"; then
+              echo "Nix library path found in $binary"
+              exit 1
+            fi
+          done
       - name: Package binaries
         env:
           TARGET: ${{ matrix.target }}

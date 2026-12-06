@@ -10,7 +10,7 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             bash git ripgrep cargo rustc clippy rustfmt
-            pkg-config protobuf cmake perl lld sccache
+            pkg-config protobuf cmake perl lld sccache patchelf
             udev wayland libxkbcommon libGL vulkan-loader libx11 libxcursor libxi libxrandr
           ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (with pkgs; [

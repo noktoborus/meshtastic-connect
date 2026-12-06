@@ -21,12 +21,24 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+For a local Linux debug build with the system ELF interpreter, run:
+
+```sh
+nix develop --command bash build.sh
+```
+
+The script leaves the library paths from Nix in place.
+
 On Windows, install Rust and Protobuf, then build the desktop client:
 
 ```sh
 cargo clean
 cargo build --locked -p softnode-client
 ```
+
+Linux release archives use the Ubuntu 24.04 system toolchain. They need
+a compatible glibc system on the matching architecture. The desktop
+client also needs graphics and window system libraries.
 
 ## Connect to Softnode
 

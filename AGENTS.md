@@ -50,6 +50,10 @@ THEN run the project commands with `nix develop --command` or from the
 RULE build.native : build only native binaries for the host platform
 THEN build the debug profile locally and the release profile only in GitHub Actions
 THEN run `cargo clean` before each build, in the same environment as Cargo
+RULE build.release.linux : GitHub Actions uses the Ubuntu runner toolchain
+     for Linux release binaries
+WHY  Linux releases use the system loader and libraries
+THEN reject Nix paths in the ELF loader and library entries before packaging
 RULE build.cache : take cache settings from the caller's environment
 
 ## Commits
