@@ -17,6 +17,7 @@ fn main() -> eframe::Result {
         "Softnode",
         render::native_options(viewport),
         Box::new(|cc| {
+            walkers::install_renderer(cc.wgpu_render_state.as_ref());
             if let Some(state) = &cc.wgpu_render_state {
                 render::log_adapter(state);
             }
