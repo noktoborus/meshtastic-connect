@@ -30,6 +30,7 @@ pub(super) fn subscription(after_sequence: u64) -> Request {
     Request {
         operation: Some(request::Operation::Subscribe(softnode::Subscribe {
             after_sequence,
+            history_seconds: Some(2 * 60 * 60),
         })),
     }
 }

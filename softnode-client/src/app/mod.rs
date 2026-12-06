@@ -176,7 +176,7 @@ impl SoftNodeApp {
             .unwrap_or_default();
 
         let persistent = PersistentData::new(cc);
-        Self {
+        let mut app = Self {
             journal: Default::default(),
             nodes: Default::default(),
             last_sync_point: Default::default(),
@@ -192,7 +192,9 @@ impl SoftNodeApp {
             nodebook,
             persistent,
             channel_stats: Default::default(),
-        }
+        };
+        app.connect_tcp(cc.egui_ctx.clone());
+        app
     }
 }
 
@@ -347,6 +349,20 @@ impl SoftNodeApp {
         }
     }
 
+    fn connect_tcp(&mut self, ctx: egui::Context) {
+        let address = self.persistent.tcp_address.trim().to_owned();
+        if address.is_empty() {
+            return;
+        }
+        self.prepare_journal(format!("tcp:{address}"));
+        self.status = "Connecting".into();
+        self.link = Some(transport::connect_tcp(
+            address,
+            self.last_sync_point.unwrap_or_default(),
+            ctx,
+        ));
+    }
+
     fn connection_ui(&mut self, ui: &mut egui::Ui) {
         #[cfg(unix)]
         {
@@ -388,14 +404,7 @@ impl SoftNodeApp {
         ui.text_edit_singleline(&mut self.persistent.tcp_address)
             .accessible_name("Softnode TCP address");
         if ui.button("Connect to TCP socket").clicked() {
-            let address = self.persistent.tcp_address.trim().to_owned();
-            self.prepare_journal(format!("tcp:{address}"));
-            self.status = "Connecting".into();
-            self.link = Some(transport::connect_tcp(
-                address,
-                self.last_sync_point.unwrap_or_default(),
-                ui.ctx().clone(),
-            ));
+            self.connect_tcp(ui.ctx().clone());
         }
         if self.link.is_some() && ui.button("Disconnect").clicked() {
             self.link = None;

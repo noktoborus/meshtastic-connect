@@ -9,9 +9,10 @@ message Request {
   }
 }
 
-// Resume after the last sequence received. Zero starts two hours ago.
+// Resume after a sequence, with an optional window before the server time.
 message Subscribe {
   uint64 after_sequence = 1;
+  optional uint32 history_seconds = 2;
 }
 
 // Publish a text message to a configured channel through one connection.

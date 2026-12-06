@@ -53,16 +53,16 @@ impl SQLite {
         })
     }
 
-    pub(crate) async fn recent_cursor(&self) -> tokio_rusqlite::Result<u64> {
+    pub(crate) async fn recent_cursor(&self, history_seconds: u32) -> tokio_rusqlite::Result<u64> {
         self.conn
-            .call(|conn| {
+            .call(move |conn| {
                 conn.query_row(
                     "SELECT COALESCE(
-                        MIN(CASE WHEN log_time >= STRFTIME('%Y-%m-%d %H:%M:%f', 'now', '-2 hours')
+                        MIN(CASE WHEN log_time >= STRFTIME('%Y-%m-%d %H:%M:%f', 'now', PRINTF('-%d seconds', ?1))
                             THEN sequence_number END) - 1,
                         MAX(sequence_number), 0
                     ) FROM mesh_packets",
-                    [],
+                    [history_seconds],
                     |row| row.get(0),
                 )
             })
