@@ -48,6 +48,7 @@ RULE build.env : keep `flake.nix` and `flake.lock` at the root; the dev
 THEN run the project commands with `nix develop --command` or from the
      dev shell
 RULE build.native : build only native binaries for the host platform
+THEN build the debug profile locally and the release profile only in GitHub Actions
 THEN run `cargo clean` before each build, in the same environment as Cargo
 RULE build.cache : take cache settings from the caller's environment
 

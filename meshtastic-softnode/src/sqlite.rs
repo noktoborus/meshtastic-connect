@@ -63,7 +63,11 @@ impl SQLite {
                         MAX(sequence_number), 0
                     ) FROM mesh_packets",
                     [history_seconds],
-                    |row| row.get(0),
+                    |row| {
+                        let cursor: i64 = row.get(0)?;
+                        u64::try_from(cursor)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, cursor))
+                    },
                 )
             })
             .await

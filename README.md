@@ -25,7 +25,7 @@ On Windows, install Rust and Protobuf, then build the desktop client:
 
 ```sh
 cargo clean
-cargo build --locked --release -p softnode-client
+cargo build --locked -p softnode-client
 ```
 
 ## Connect to Softnode

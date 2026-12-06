@@ -1,2 +1,2 @@
 @echo off
-cargo clean && cargo build --locked --release -p softnode-client
+cargo clean && cargo build --locked -p softnode-client
